@@ -665,7 +665,6 @@ export default function Purchases() {
                       className={`${inputCls} text-xs`}
                       value={r.condition}
                       onChange={(e) => updateRow(i, { condition: e.target.value })}
-                      title={selectedPart?.tracked_by_unit ? 'Condição desta unidade' : 'Condição deste lote'}
                     >
                       <option value="Novo">Novo</option>
                       <option value="Usado">Usado</option>
@@ -683,12 +682,10 @@ export default function Purchases() {
                       onChange={(e) => updateRow(i, { unit_cost: Number(e.target.value) })}
                     />
                     <input
-                      type="text" placeholder="Nº Série (opc.)"
+                      type="text" placeholder="Nº Série/Lote (opc.)"
                       className={`${inputCls} text-xs`}
                       value={r.serial_number}
                       onChange={(e) => updateRow(i, { serial_number: e.target.value })}
-                      disabled={!!selectedPart && !selectedPart.tracked_by_unit}
-                      title={selectedPart && !selectedPart.tracked_by_unit ? 'Esta peça não é controlada por unidade' : ''}
                     />
                     <button type="button" className="icon-btn hover:text-red-600 justify-self-center" onClick={() => removeRow(i)}>
                       <XIcon size={16} />

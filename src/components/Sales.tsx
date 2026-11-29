@@ -305,14 +305,6 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
     if (validRows.length === 0) return 'Adicione ao menos uma peça à venda.';
     if (!form.customer_id) return 'Selecione um cliente.';
     if (!form.payment_method) return 'Selecione a forma de pagamento.';
-    const missingUnit = validRows.find((r) => {
-      const p = allParts.find((x) => x.id === r.part_id);
-      return p?.tracked_by_unit && !r.part_unit_id;
-    });
-    if (missingUnit) {
-      const p = allParts.find((x) => x.id === missingUnit.part_id);
-      return `Selecione qual unidade de "${p?.name}" está sendo vendida.`;
-    }
     return null;
   };
 
@@ -423,7 +415,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
     const p = allParts.find((x) => x.id === partId);
     return cond === 'Novo' && p ? Number(p.unit_price) || 0 : 0;
   };
-  // Custo da linha: o da unidade escolhida; senão o custo cadastrado da
+  // Custo da linha: o da unidade (vendas antigas, do tempo do controle por unidade); senão o custo cadastrado da
   // condição; senão o custo médio da peça.
   const unitCostOf = (r: SaleRow) => {
     const unit = r.part_unit_id ? availableUnits.find((u) => u.id === r.part_unit_id) : null;
@@ -487,8 +479,8 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
                 <tr>
                   <th className="th w-8"></th>
                   <th className="th">Venda</th>
-                  <th className="th">Cliente</th>
                   <th className="th">Grupo</th>
+                  <th className="th">Cliente</th>
                   <th className="th">Data</th>
                   <th className="th">Parcelas</th>
                   <th className="th">Status</th>
@@ -511,11 +503,11 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
                           {expandedId === s.id ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                         </td>
                         <td className="td font-semibold text-slate-900 whitespace-nowrap">{s.code}</td>
+                        <td className="td whitespace-nowrap">{groupOf(s.customer_id) ? <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-50 text-violet-700 text-xs font-medium"><Layers size={12} />{groupOf(s.customer_id)}</span> : <span className="text-slate-400">—</span>}</td>
                         <td className="td font-medium text-slate-900">
                           {s.customer?.name ?? '—'}
                           {s.service_order_id && <span className="ml-2 align-middle"><Badge tone="violet">Serviço</Badge></span>}
                         </td>
-                        <td className="td whitespace-nowrap">{groupOf(s.customer_id) ? <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-50 text-violet-700 text-xs font-medium"><Layers size={12} />{groupOf(s.customer_id)}</span> : <span className="text-slate-400">—</span>}</td>
                         <td className="td text-slate-500">{formatDate(s.sale_date)}</td>
                         <td className="td text-slate-600">
                           {s.installment_count}x
@@ -659,19 +651,11 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
               <div className="space-y-2">
                 {rows.map((r, i) => {
                   const part = allParts.find((p) => p.id === r.part_id);
-                  const tracked = !!part?.tracked_by_unit;
                   // Available balance for the selected part AND condition.
                   const balance = stockByCondition.find(
                     (s) => s.part_id === r.part_id && s.condition === r.condition
                   );
                   const available = Number(balance?.disponivel ?? 0);
-                  // Units offered: those still available, plus whichever
-                  // unit this row already points to (so editing an existing
-                  // sale doesn't lose its selection).
-                  const unitOptions = availableUnits.filter(
-                    (u) => u.part_id === r.part_id &&
-                      (u.status === 'Disponível' ? u.condition === r.condition : u.id === r.part_unit_id)
-                  );
                   const partSerials = part ? (serialsByPart.get(part.id) ?? []) : [];
                   return (
                     <div key={i} className="grid grid-cols-12 gap-2 items-center">
@@ -695,30 +679,12 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
                         <option value="Novo">Novo ({Number(stockByCondition.find((s) => s.part_id === r.part_id && s.condition === 'Novo')?.disponivel ?? 0)})</option>
                         <option value="Usado">Usado ({Number(stockByCondition.find((s) => s.part_id === r.part_id && s.condition === 'Usado')?.disponivel ?? 0)})</option>
                       </select>
-                      {tracked ? (
-                        <select
-                          className={`${inputCls} col-span-3 text-xs`}
-                          value={r.part_unit_id}
-                          onChange={(e) => {
-                            const u = availableUnits.find((x) => x.id === e.target.value);
-                            updateRow(i, { part_unit_id: e.target.value, quantity: 1, serial_number: u?.serial_number ?? '' });
-                          }}
-                        >
-                          <option value="">— Qual unidade? —</option>
-                          {unitOptions.map((u) => (
-                            <option key={u.id} value={u.id}>
-                              {u.code}{u.serial_number ? ` · ${u.serial_number}` : ' · sem série'}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <input
-                          type="text" list={`serials-${i}`} placeholder="Nº Série/Lote (opc.)"
-                          className={`${inputCls} col-span-3 text-xs`}
-                          value={r.serial_number}
-                          onChange={(e) => updateRow(i, { serial_number: e.target.value })}
-                        />
-                      )}
+                      <input
+                        type="text" list={`serials-${i}`} placeholder="Nº Série/Lote (opc.)"
+                        className={`${inputCls} col-span-3 text-xs`}
+                        value={r.serial_number}
+                        onChange={(e) => updateRow(i, { serial_number: e.target.value })}
+                      />
                       <datalist id={`serials-${i}`}>
                         {partSerials.map((s) => <option key={s} value={s} />)}
                       </datalist>
@@ -726,8 +692,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
                         type="number" min={1} max={available || undefined} placeholder="Qtd"
                         className={`${inputCls} col-span-1 text-center`}
                         value={r.quantity}
-                        disabled={tracked}
-                        title={tracked ? 'Peça controlada por unidade: uma unidade por linha' : ''}
+
                         onChange={(e) => updateRow(i, { quantity: Number(e.target.value) })}
                       />
                       <input

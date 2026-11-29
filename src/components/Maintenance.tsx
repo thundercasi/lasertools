@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Plus, Pencil, Trash2, Wrench, Search } from 'lucide-react';
-import { supabase, type Maintenance, type Part, type PartUnit, BRL, formatDate } from '../lib/supabase';
+import { supabase, type Maintenance, type Part, BRL, formatDate } from '../lib/supabase';
 import { Modal, Field, Badge, EmptyState, PageHeader, ConfirmDelete, ConfirmFinancialSync, ViewEditFooter } from './ui';
 
 const inputCls = 'input';
@@ -20,7 +20,6 @@ const empty = {
 export default function MaintenanceScreen() {
   const [items, setItems] = useState<Maintenance[]>([]);
   const [parts, setParts] = useState<Part[]>([]);
-  const [units, setUnits] = useState<PartUnit[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
   const [conditionFilter, setConditionFilter] = useState<'Todas' | 'Novo' | 'Usado'>('Todas');
@@ -40,8 +39,6 @@ export default function MaintenanceScreen() {
     ]);
     setItems((mRes.data as Maintenance[]) ?? []);
     setParts((pRes.data as Part[]) ?? []);
-    const { data: uRes } = await supabase.from('part_units').select('*').neq('status', 'Vendida').order('code');
-    setUnits((uRes as PartUnit[]) ?? []);
     setLoading(false);
   };
 
@@ -58,8 +55,6 @@ export default function MaintenanceScreen() {
         (m.part?.name ?? '').toLowerCase().includes(q) ||
         (m.part?.brand ?? '').toLowerCase().includes(q) ||
         (m.provider ?? '').toLowerCase().includes(q) ||
-        ((m as any).unit?.code ?? '').toLowerCase().includes(q) ||
-        ((m as any).unit?.serial_number ?? '').toLowerCase().includes(q) ||
         m.description.toLowerCase().includes(q)
       );
     });
@@ -96,10 +91,6 @@ export default function MaintenanceScreen() {
 
   const save = async (syncFinancial: boolean = true) => {
     if (!form.part_id) { setError('Selecione a peça.'); return; }
-    const selectedPart = parts.find((p) => p.id === form.part_id);
-    if (selectedPart?.tracked_by_unit && !form.part_unit_id) {
-      setError('Selecione qual unidade está em manutenção.'); return;
-    }
     if (!form.description.trim()) { setError('Descreva o que foi feito na manutenção.'); return; }
     setConfirmSync(false);
     setSaving(true);
@@ -187,9 +178,6 @@ export default function MaintenanceScreen() {
                     <td className="td">
                       <div className="font-medium text-slate-900">{m.part?.name ?? '—'}</div>
                       {m.part?.brand && <div className="text-xs text-slate-400">{m.part.brand}</div>}
-                      {(m as any).unit && (
-                        <div className="text-xs text-sky-600">{(m as any).unit.code}{(m as any).unit.serial_number ? ` · ${(m as any).unit.serial_number}` : ''}</div>
-                      )}
                     </td>
                     <td className="td"><Badge tone={condOf(m) === 'Novo' ? 'green' : 'amber'}>{condOf(m)}</Badge></td>
                     <td className="td text-slate-500">{formatDate(m.maintenance_date)}</td>
@@ -239,25 +227,6 @@ export default function MaintenanceScreen() {
             {(() => {
               const selected = parts.find((p) => p.id === form.part_id);
               if (!selected) return null;
-              if (selected.tracked_by_unit) {
-                const opts = units.filter((u) => u.part_id === selected.id && (u.status !== 'Vendida' || u.id === form.part_unit_id));
-                return (
-                  <Field label="Unidade" hint="qual exemplar está em manutenção">
-                    <select
-                      className={inputCls}
-                      value={form.part_unit_id}
-                      onChange={(e) => setForm({ ...form, part_unit_id: e.target.value })}
-                    >
-                      <option value="">— Selecione a unidade —</option>
-                      {opts.map((u) => (
-                        <option key={u.id} value={u.id}>
-                          {u.code}{u.serial_number ? ` · ${u.serial_number}` : ' · sem série'} · {u.condition}{u.status === 'Em manutenção' ? ' (em manutenção)' : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </Field>
-                );
-              }
               return (
                 <Field label="Condição">
                   <select className={inputCls} value={form.condition} onChange={(e) => setForm({ ...form, condition: e.target.value })}>

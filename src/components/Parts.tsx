@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Plus, Pencil, Trash2, Boxes, Search, AlertTriangle, TrendingUp, BarChart3, Wrench, Copy, Image as ImageIcon } from 'lucide-react';
-import { supabase, type Part, type Competitor, type Supplier, type CompetitionPrice, type Maintenance, type PartUnit, type PartStock, BRL, USD, formatDate } from '../lib/supabase';
+import { supabase, type Part, type Competitor, type Supplier, type CompetitionPrice, type Maintenance, type PartStock, BRL, USD, formatDate } from '../lib/supabase';
 import { useUsdRate } from '../lib/useUsdRate';
 import { Modal, Field, Badge, EmptyState, PageHeader, ConfirmDelete, statusTone, ViewEditFooter } from './ui';
 
@@ -42,7 +42,6 @@ export default function Parts() {
   const [priceRows, setPriceRows] = useState<PriceRow[]>([]);
   const [maintenanceRows, setMaintenanceRows] = useState<Maintenance[]>([]);
   const [stock, setStock] = useState<PartStock[]>([]);
-  const [unitRows, setUnitRows] = useState<PartUnit[]>([]);
   const [condPrices, setCondPrices] = useState<CondPrices>({ Novo: 0, Usado: 0 });
   const [photoUploading, setPhotoUploading] = useState(false);
   const [zoomPhoto, setZoomPhoto] = useState<{ url: string; name: string } | null>(null);
@@ -117,7 +116,6 @@ export default function Parts() {
     setForm({ ...empty });
     setPriceRows([]);
     setMaintenanceRows([]);
-    setUnitRows([]);
     setCondPrices({ Novo: 0, Usado: 0 });
     setError('');
     setOpen(true);
@@ -144,7 +142,6 @@ export default function Parts() {
     });
     setPriceRows([]);
     setMaintenanceRows([]);
-    setUnitRows([]);
     setCondPrices({ Novo: 0, Usado: 0 });
     setError('');
     setOpen(true);
@@ -168,8 +165,6 @@ export default function Parts() {
     const cpMap: CondPrices = { Novo: 0, Usado: 0 };
     for (const row of ((cp as any[]) ?? [])) cpMap[row.condition] = Number(row.unit_price) || 0;
     setCondPrices(cpMap);
-    const { data: units } = await supabase.from('part_units').select('*').eq('part_id', p.id).order('code');
-    setUnitRows((units as PartUnit[]) ?? []);
     const { data: prices } = await supabase
       .from('competition_prices')
       .select('*, supplier:supplier_id(*)')
@@ -201,7 +196,7 @@ export default function Parts() {
       machine_model: form.machine_model || null,
       brand: form.brand || null,
       min_stock: Number(form.min_stock),
-      tracked_by_unit: !!form.tracked_by_unit,
+      tracked_by_unit: false,
       photo_url: form.photo_url || null,
       warranty_months: Number(form.warranty_months) || null,
       show_in_catalog: !!form.show_in_catalog,
@@ -254,11 +249,6 @@ export default function Parts() {
     if (err) { setError(err.message); return; }
     setOpen(false);
     load();
-  };
-
-  const updateUnitSerial = async (unitId: string, serial: string) => {
-    await supabase.from('part_units').update({ serial_number: serial.trim() || null }).eq('id', unitId);
-    setUnitRows((prev) => prev.map((u) => (u.id === unitId ? { ...u, serial_number: serial.trim() || null } : u)));
   };
 
   const remove = async () => {
@@ -414,7 +404,6 @@ export default function Parts() {
                   <th className="th">Nome</th>
                   <th className="th">Marca da peça</th>
                   <th className="th">Marca do equipamento</th>
-                  <th className="th">Controle</th>
                   <th className="th text-right">Disponível</th>
                   <th className="th text-right">Em manut.</th>
                   <th className="th text-right">Custo</th>
@@ -449,11 +438,6 @@ export default function Parts() {
                       </td>
                       <td className="td text-slate-600">{p.brand || '—'}</td>
                       <td className="td text-slate-600">{p.category || '—'}</td>
-                      <td className="td">
-                        {p.tracked_by_unit
-                          ? <Badge tone="blue">Por unidade</Badge>
-                          : <span className="text-xs text-slate-400">Por quantidade</span>}
-                      </td>
                       <td className="td text-right">
                         <span className={`inline-flex items-center gap-1 ${low ? 'text-red-600 font-semibold' : 'text-slate-700'}`}>
                           {low && <AlertTriangle size={13} />}
@@ -542,22 +526,6 @@ export default function Parts() {
               <input
                 type="checkbox"
                 className="w-4 h-4 rounded text-sky-600 focus:ring-sky-500 mt-0.5"
-                checked={form.tracked_by_unit}
-                onChange={(e) => setForm({ ...form, tracked_by_unit: e.target.checked })}
-              />
-              <span>
-                <span className="text-sm font-medium text-slate-800">Controlar por unidade</span>
-                <span className="block text-xs text-slate-400">
-                  Cada exemplar vira um registro próprio, com número de série (opcional), custo real e histórico de manutenção.
-                  Indicado para peças de maior valor. Sem isso, a peça é controlada apenas por quantidade.
-                </span>
-              </span>
-            </label>
-
-            <label className="flex items-start gap-2.5 cursor-pointer select-none bg-slate-50 rounded-xl p-3">
-              <input
-                type="checkbox"
-                className="w-4 h-4 rounded text-sky-600 focus:ring-sky-500 mt-0.5"
                 checked={form.show_in_catalog}
                 onChange={(e) => setForm({ ...form, show_in_catalog: e.target.checked })}
               />
@@ -589,32 +557,6 @@ export default function Parts() {
               </div>
             </div>
 
-            {/* Units of this part */}
-            {editing && form.tracked_by_unit && (
-              <div className="border-t border-slate-200 pt-4">
-                <span className="text-xs font-semibold text-slate-600 uppercase tracking-wide">Unidades ({unitRows.length})</span>
-                {unitRows.length === 0 ? (
-                  <p className="text-xs text-slate-400 mt-2">Nenhuma unidade ainda. Elas são criadas automaticamente ao registrar uma compra desta peça.</p>
-                ) : (
-                  <div className="mt-3 space-y-2">
-                    {unitRows.map((u) => (
-                      <div key={u.id} className="flex items-center gap-2 bg-slate-50 rounded-lg p-2.5">
-                        <span className="text-xs font-mono text-slate-500 w-16 shrink-0">{u.code}</span>
-                        <Badge tone={u.condition === 'Novo' ? 'green' : 'amber'}>{u.condition}</Badge>
-                        <input
-                          className={`${inputCls} text-xs flex-1`}
-                          placeholder="Nº de série (opcional)"
-                          defaultValue={u.serial_number ?? ''}
-                          onBlur={(e) => updateUnitSerial(u.id, e.target.value)}
-                        />
-                        <span className="text-xs text-slate-500 w-20 text-right shrink-0">{BRL(u.unit_cost)}</span>
-                        <Badge tone={u.status === 'Disponível' ? 'green' : u.status === 'Vendida' ? 'slate' : 'amber'}>{u.status}</Badge>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
             {/* Competitor prices */}
             <div className="border-t border-slate-200 pt-4">
               <div className="flex items-center justify-between mb-3">
