@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState, useRef } from 'react';
-import { Plus, Pencil, Trash2, Receipt, Search, Paperclip, FileText, X, ExternalLink, ChevronDown, ChevronRight } from 'lucide-react';
+import { Plus, Pencil, Trash2, Receipt, Search, Paperclip, FileText, X, ExternalLink, ChevronDown, ChevronRight, Layers } from 'lucide-react';
 import { supabase, type Sale, type Customer, type SaleFile, type SaleItem, type Part, type PartUnit, type PartStock, BRL, formatDate } from '../lib/supabase';
 import CustomerPicker from './CustomerPicker';
 import { Modal, Field, Badge, EmptyState, PageHeader, ConfirmDelete, ConfirmFinancialSync, statusTone, ViewEditFooter } from './ui';
@@ -35,6 +35,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
   const [query, setQuery] = useState('');
   const [customerFilter, setCustomerFilter] = useState('');
   const [groupFilter, setGroupFilter] = useState('');
+  const [groupNames, setGroupNames] = useState<Map<string, string>>(new Map());
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Sale | null>(null);
   const [form, setForm] = useState(emptyForm);
@@ -86,6 +87,8 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
     setLoading(true);
     setError('');
     try {
+      supabase.from('customer_groups').select('id, name').then(({ data }) =>
+        setGroupNames(new Map(((data as { id: string; name: string }[]) ?? []).map((g) => [g.id, g.name]))));
       const [cRes, pRes, piRes, siRes, unitsRes, stockRes, cpRes] = await Promise.all([
         supabase.from('customers').select('*').order('name'),
         supabase.from('parts').select('*').order('name'),
@@ -153,6 +156,11 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
   useEffect(() => { load(); }, []);
 
   // Clientes que têm venda, com a quantidade — alimenta o filtro por cliente.
+  const groupOf = (customerId: string | null | undefined) => {
+    const gid = customers.find((c) => c.id === customerId)?.group_id;
+    return gid ? groupNames.get(gid) ?? '' : '';
+  };
+
   const customersWithSales = useMemo(() => {
     const count = new Map<string, number>();
     for (const s of items) if (s.customer_id) count.set(s.customer_id, (count.get(s.customer_id) ?? 0) + 1);
@@ -170,11 +178,12 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
       list = list.filter((s) =>
         s.code.toLowerCase().includes(q) ||
         s.customer?.name.toLowerCase().includes(q) ||
+        groupOf(s.customer_id).toLowerCase().includes(q) ||
         s.status.toLowerCase().includes(q)
       );
     }
     return list;
-  }, [items, query, customerFilter, groupFilter, customers]);
+  }, [items, query, customerFilter, groupFilter, customers, groupNames]);
 
   const computedTotal = useMemo(
     () => rows.reduce((sum, r) => sum + (r.part_id ? r.quantity * r.unit_price : 0), 0),
@@ -479,6 +488,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
                   <th className="th w-8"></th>
                   <th className="th">Venda</th>
                   <th className="th">Cliente</th>
+                  <th className="th">Grupo</th>
                   <th className="th">Data</th>
                   <th className="th">Parcelas</th>
                   <th className="th">Status</th>
@@ -505,6 +515,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
                           {s.customer?.name ?? '—'}
                           {s.service_order_id && <span className="ml-2 align-middle"><Badge tone="violet">Serviço</Badge></span>}
                         </td>
+                        <td className="td whitespace-nowrap">{groupOf(s.customer_id) ? <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-50 text-violet-700 text-xs font-medium"><Layers size={12} />{groupOf(s.customer_id)}</span> : <span className="text-slate-400">—</span>}</td>
                         <td className="td text-slate-500">{formatDate(s.sale_date)}</td>
                         <td className="td text-slate-600">
                           {s.installment_count}x
@@ -528,7 +539,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
                       {expandedId === s.id && (
                         <tr className="bg-slate-50/60">
                           <td></td>
-                          <td colSpan={9} className="px-5 py-3">
+                          <td colSpan={10} className="px-5 py-3">
                             {expandedLoading === s.id ? (
                               <div className="text-xs text-slate-400 py-2">Carregando peças...</div>
                             ) : (expandedItems[s.id]?.length ?? 0) === 0 ? (
