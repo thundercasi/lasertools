@@ -3,7 +3,7 @@ import logo from './assets/logo.png';
 import {
   LayoutDashboard, Package, Truck, ShoppingCart, Receipt, Users as UsersIcon,
   Wallet, Boxes, Menu, X, ClipboardList, ListChecks, History, Wrench, Settings as SettingsIcon,
-  LogOut, Loader2, ShieldAlert, KeyRound, Globe, BookOpen, HandCoins, Hammer, BadgeCheck,
+  LogOut, Loader2, ShieldAlert, KeyRound, Globe, BookOpen, HandCoins, Hammer, BadgeCheck, Coins,
 } from 'lucide-react';
 import { useSessionState } from './lib/useSessionState';
 import { useAuth } from './lib/useAuth';
@@ -30,11 +30,12 @@ import Portfolio from './components/Portfolio';
 import Loans from './components/Loans';
 import ServiceOrders from './components/ServiceOrders';
 import Sellers from './components/Sellers';
+import Reimbursements from './components/Reimbursements';
 
 type ViewId =
   | 'dashboard' | 'parts' | 'suppliers' | 'orders' | 'purchases' | 'purchase_suggestions'
   | 'sales' | 'customers' | 'financial' | 'payables' | 'maintenance'
-  | 'competition' | 'settings' | 'users' | 'part_history' | 'portal_admin' | 'portfolio' | 'loans' | 'service_orders' | 'sellers';
+  | 'competition' | 'settings' | 'users' | 'part_history' | 'portal_admin' | 'portfolio' | 'loans' | 'service_orders' | 'sellers' | 'reimbursements';
 
 // undefined roles = every role can see it (besides 'sem_papel', which never
 // sees anything — gated separately, before the menu even renders).
@@ -54,7 +55,7 @@ const navGroups: NavGroup[] = [
       { id: 'parts', label: 'Peças', icon: Boxes, roles: ['admin', 'vendedor', 'estoque_compras'] },
       { id: 'suppliers', label: 'Fornecedores', icon: Truck, roles: ['admin', 'estoque_compras'] },
       { id: 'customers', label: 'Clientes', icon: UsersIcon, roles: ['admin', 'vendedor'] },
-      { id: 'sellers', label: 'Vendedores', icon: BadgeCheck, roles: ['admin', 'vendedor', 'financeiro'] },
+      { id: 'sellers', label: 'Colaboradores', icon: BadgeCheck, roles: ['admin', 'vendedor', 'financeiro'] },
       { id: 'competition', label: 'Concorrentes', icon: UsersIcon, roles: ['admin', 'estoque_compras'] },
     ],
   },
@@ -82,6 +83,7 @@ const navGroups: NavGroup[] = [
       { id: 'financial', label: 'Contas a Receber', icon: Wallet, roles: ['admin', 'financeiro'] },
       { id: 'payables', label: 'Contas a Pagar', icon: Wallet, roles: ['admin', 'financeiro'] },
       { id: 'loans', label: 'Empréstimos de Sócios', icon: HandCoins, roles: ['admin', 'financeiro'] },
+      { id: 'reimbursements', label: 'Reembolsos', icon: Coins, roles: ['admin', 'financeiro', 'vendedor'] },
     ],
   },
   {
@@ -171,6 +173,7 @@ export default function App() {
       case 'loans': return <Loans />;
       case 'service_orders': return <ServiceOrders />;
       case 'sellers': return <Sellers />;
+      case 'reimbursements': return <Reimbursements />;
     }
   };
 

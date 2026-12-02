@@ -4,7 +4,7 @@ import { supabase, type Seller, BRL, formatDate } from '../lib/supabase';
 import { Modal, Field, Badge, EmptyState, PageHeader, ConfirmDelete, ViewEditFooter, statusTone } from './ui';
 import { useSessionState } from '../lib/useSessionState';
 
-// Vendedores: cadastro + consulta das vendas de cada um no mês.
+// Colaboradores: cadastro (vendedores e demais) + consulta das vendas de cada vendedor no mês.
 
 type MonthSale = {
   id: string; code: string; sale_date: string; status: string; payment_status: string | null;
@@ -12,7 +12,7 @@ type MonthSale = {
   customer: { name: string } | null;
 };
 
-const empty = { name: '', email: '', phone: '', commission_percent: 0, active: true, notes: '' };
+const empty = { name: '', email: '', phone: '', commission_percent: 0, is_seller: true, active: true, notes: '' };
 const NONE = '__none';
 
 const thisMonth = () => new Date().toLocaleDateString('en-CA').slice(0, 7);
@@ -42,7 +42,7 @@ export default function Sellers() {
 
   return (
     <div>
-      <PageHeader title="Vendedores" subtitle="Cadastro e vendas de cada vendedor no mês" />
+      <PageHeader title="Colaboradores" subtitle="Cadastro de colaboradores e vendas de cada vendedor no mês" />
       <div className="flex gap-1 mb-4 border-b border-slate-200 print:hidden">
         {([['month', 'Vendas do mês'], ['list', 'Cadastro']] as const).map(([id, label]) => (
           <button key={id} onClick={() => setTab(id)}
@@ -116,7 +116,7 @@ function MonthReport({ sellers }: { sellers: Seller[] }) {
         <input type="month" className="input sm:w-48" value={month} onChange={(e) => setMonth(e.target.value)} />
         <select className="input sm:w-64" value={sellerFilter} onChange={(e) => setSellerFilter(e.target.value)}>
           <option value="">Todos os vendedores</option>
-          {sellers.map((s) => <option key={s.id} value={s.id}>{s.name}{s.active ? '' : ' (inativo)'}</option>)}
+          {sellers.filter((s) => s.is_seller).map((s) => <option key={s.id} value={s.id}>{s.name}{s.active ? '' : ' (inativo)'}</option>)}
           <option value={NONE}>Sem vendedor</option>
         </select>
         <div className="flex-1" />
@@ -224,7 +224,7 @@ function SellerList({ sellers, loading, onChanged }: { sellers: Seller[]; loadin
   const openNew = () => { setEditing(null); setViewing(false); setForm(empty); setError(''); setOpen(true); };
   const openEdit = (s: Seller, view = false) => {
     setEditing(s); setViewing(view);
-    setForm({ name: s.name, email: s.email ?? '', phone: s.phone ?? '', commission_percent: Number(s.commission_percent) || 0, active: s.active, notes: s.notes ?? '' });
+    setForm({ name: s.name, email: s.email ?? '', phone: s.phone ?? '', commission_percent: Number(s.commission_percent) || 0, is_seller: s.is_seller !== false, active: s.active, notes: s.notes ?? '' });
     setError(''); setOpen(true);
   };
 
@@ -233,13 +233,13 @@ function SellerList({ sellers, loading, onChanged }: { sellers: Seller[]; loadin
     setSaving(true); setError('');
     const payload = {
       name: form.name.trim(), email: form.email.trim() || null, phone: form.phone.trim() || null,
-      commission_percent: Number(form.commission_percent) || 0, active: form.active, notes: form.notes.trim() || null,
+      commission_percent: form.is_seller ? Number(form.commission_percent) || 0 : 0, is_seller: form.is_seller, active: form.active, notes: form.notes.trim() || null,
     };
     const { error: e } = editing
       ? await supabase.from('sellers').update(payload).eq('id', editing.id)
       : await supabase.from('sellers').insert(payload);
     setSaving(false);
-    if (e) { setError(e.code === '23505' ? 'Já existe um vendedor com esse nome.' : e.message); return; }
+    if (e) { setError(e.code === '23505' ? 'Já existe um colaborador com esse nome.' : e.message); return; }
     setOpen(false); onChanged();
   };
 
@@ -252,13 +252,13 @@ function SellerList({ sellers, loading, onChanged }: { sellers: Seller[]; loadin
   return (
     <div>
       <div className="flex justify-end mb-4">
-        <button className="btn-primary" onClick={openNew}><Plus size={16} /> Novo vendedor</button>
+        <button className="btn-primary" onClick={openNew}><Plus size={16} /> Novo colaborador</button>
       </div>
       <div className="card overflow-hidden">
         {loading ? (
           <div className="p-8 text-center text-slate-400 text-sm">Carregando...</div>
         ) : sellers.length === 0 ? (
-          <EmptyState icon={BadgeCheck} title="Nenhum vendedor cadastrado" subtitle="Cadastre os vendedores para registrar quem fez cada venda." />
+          <EmptyState icon={BadgeCheck} title="Nenhum colaborador cadastrado" subtitle="Cadastre os colaboradores: vendedores (para as vendas) e quem tiver despesas a reembolsar." />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full">
@@ -267,6 +267,7 @@ function SellerList({ sellers, loading, onChanged }: { sellers: Seller[]; loadin
                   <th className="th">Nome</th>
                   <th className="th">E-mail</th>
                   <th className="th">Telefone</th>
+                  <th className="th">Vendedor</th>
                   <th className="th text-right">Comissão padrão</th>
                   <th className="th">Situação</th>
                   <th className="th text-right">Ações</th>
@@ -278,7 +279,8 @@ function SellerList({ sellers, loading, onChanged }: { sellers: Seller[]; loadin
                     <td className="td font-medium text-slate-900">{s.name}</td>
                     <td className="td text-slate-600">{s.email || '—'}</td>
                     <td className="td text-slate-600">{s.phone || '—'}</td>
-                    <td className="td text-right">{Number(s.commission_percent) || 0}%</td>
+                    <td className="td">{s.is_seller ? <Badge tone="blue">Vendedor</Badge> : <span className="text-xs text-slate-400">—</span>}</td>
+                    <td className="td text-right">{s.is_seller ? `${Number(s.commission_percent) || 0}%` : '—'}</td>
                     <td className="td">{s.active ? <Badge tone="green">Ativo</Badge> : <Badge tone="slate">Inativo</Badge>}</td>
                     <td className="td" onClick={(e) => e.stopPropagation()}>
                       <div className="flex justify-end gap-1">
@@ -295,7 +297,7 @@ function SellerList({ sellers, loading, onChanged }: { sellers: Seller[]; loadin
       </div>
 
       {open && (
-        <Modal title={viewing ? 'Consultar vendedor' : editing ? 'Editar vendedor' : 'Novo vendedor'} onClose={() => setOpen(false)}>
+        <Modal title={viewing ? 'Consultar colaborador' : editing ? 'Editar colaborador' : 'Novo colaborador'} onClose={() => setOpen(false)}>
           <div className="space-y-4">
             {error && <div className="text-sm text-red-600 bg-red-50 rounded-lg p-3">{error}</div>}
             <fieldset disabled={viewing} className="space-y-4 min-w-0">
@@ -303,14 +305,22 @@ function SellerList({ sellers, loading, onChanged }: { sellers: Seller[]; loadin
               <div className="grid sm:grid-cols-2 gap-4">
                 <Field label="E-mail"><input className="input" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></Field>
                 <Field label="Telefone"><input className="input" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></Field>
-                <Field label="Comissão padrão (%)" hint="sugerida ao escolher o vendedor na venda">
-                  <input type="number" step="0.01" min={0} className="input" value={form.commission_percent}
-                    onChange={(e) => setForm({ ...form, commission_percent: Number(e.target.value) })} />
+                <Field label="É vendedor?" hint="aparece no campo Vendedor das vendas">
+                  <select className="input" value={form.is_seller ? '1' : '0'} onChange={(e) => setForm({ ...form, is_seller: e.target.value === '1' })}>
+                    <option value="1">Sim</option>
+                    <option value="0">Não</option>
+                  </select>
                 </Field>
+                {form.is_seller && (
+                  <Field label="Comissão padrão (%)" hint="sugerida ao escolher o vendedor na venda">
+                    <input type="number" step="0.01" min={0} className="input" value={form.commission_percent}
+                      onChange={(e) => setForm({ ...form, commission_percent: Number(e.target.value) })} />
+                  </Field>
+                )}
                 <Field label="Situação">
                   <select className="input" value={form.active ? '1' : '0'} onChange={(e) => setForm({ ...form, active: e.target.value === '1' })}>
                     <option value="1">Ativo</option>
-                    <option value="0">Inativo (não aparece em novas vendas)</option>
+                    <option value="0">Inativo (não aparece em novos lançamentos)</option>
                   </select>
                 </Field>
               </div>
@@ -322,9 +332,9 @@ function SellerList({ sellers, loading, onChanged }: { sellers: Seller[]; loadin
       )}
 
       {deleteId && (
-        <Modal title="Excluir vendedor" onClose={() => setDeleteId(null)}>
+        <Modal title="Excluir colaborador" onClose={() => setDeleteId(null)}>
           <ConfirmDelete
-            message="Excluir este vendedor? As vendas dele ficam sem vendedor (não são excluídas). Para só tirá-lo das novas vendas, marque como Inativo."
+            message="Excluir este colaborador? As vendas dele ficam sem vendedor (não são excluídas). Se ele tiver despesas lançadas, a exclusão é bloqueada — marque como Inativo."
             onConfirm={remove} onCancel={() => setDeleteId(null)}
           />
         </Modal>

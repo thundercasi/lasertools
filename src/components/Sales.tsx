@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useState, useRef } from 'react';
 import { Plus, Pencil, Trash2, Receipt, Search, Paperclip, FileText, X, ExternalLink, ChevronDown, ChevronRight, Layers } from 'lucide-react';
-import { supabase, type Sale, type Customer, type SaleFile, type SaleItem, type Part, type PartUnit, type PartStock, type Seller, BRL, formatDate } from '../lib/supabase';
+import { supabase, type Sale, type Customer, type SaleFile, type SaleItem, type Part, type PartUnit, type PartStock, type Seller, type SaleExpense, BRL, formatDate } from '../lib/supabase';
+import { ExpenseModal, openExpenseFile } from './Reimbursements';
 import CustomerPicker from './CustomerPicker';
 import { Modal, Field, Badge, EmptyState, PageHeader, ConfirmDelete, ConfirmFinancialSync, statusTone, ViewEditFooter } from './ui';
 import { useSessionState } from '../lib/useSessionState';
@@ -38,6 +39,10 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
   const [groupNames, setGroupNames] = useState<Map<string, string>>(new Map());
   const [sellers, setSellers] = useState<Seller[]>([]);
   const [sellerFilter, setSellerFilter] = useState('');
+  // Despesas de colaboradores: soma por venda (lista) e as da venda aberta (form).
+  const [expBySale, setExpBySale] = useState<Record<string, number>>({});
+  const [saleExpenses, setSaleExpenses] = useState<SaleExpense[]>([]);
+  const [expenseModal, setExpenseModal] = useState<SaleExpense | null | undefined>(undefined);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Sale | null>(null);
   const [form, setForm] = useState(emptyForm);
@@ -90,6 +95,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
     setError('');
     try {
       supabase.from('sellers').select('*').order('name').then(({ data }) => setSellers((data as Seller[]) ?? []));
+      loadExpenseSums();
       supabase.from('customer_groups').select('id, name').then(({ data }) =>
         setGroupNames(new Map(((data as { id: string; name: string }[]) ?? []).map((g) => [g.id, g.name]))));
       const [cRes, pRes, piRes, siRes, unitsRes, stockRes, cpRes] = await Promise.all([
@@ -159,6 +165,17 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
   useEffect(() => { load(); }, []);
 
   // Clientes que têm venda, com a quantidade — alimenta o filtro por cliente.
+  const loadExpenseSums = async () => {
+    const { data } = await supabase.from('sale_expenses').select('sale_id, amount').not('sale_id', 'is', null);
+    const m: Record<string, number> = {};
+    for (const e of (data as any[]) ?? []) m[e.sale_id] = (m[e.sale_id] ?? 0) + Number(e.amount);
+    setExpBySale(m);
+  };
+  const loadSaleExpenses = async (saleId: string) => {
+    const { data } = await supabase.from('sale_expenses').select('*').eq('sale_id', saleId).order('expense_date');
+    setSaleExpenses((data as SaleExpense[]) ?? []);
+  };
+
   const sellerName = (id: string | null | undefined) => (id ? sellers.find((x) => x.id === id)?.name ?? '' : '');
 
   const groupOf = (customerId: string | null | undefined) => {
@@ -222,6 +239,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
     setForm({ ...emptyForm, sale_date: today, first_installment_date: today, card_fee_percent: lastCardFee });
     setRows([{ part_id: '', condition: 'Novo', part_unit_id: '', quantity: 1, unit_price: 0, serial_number: '' }]);
     setFiles([]);
+    setSaleExpenses([]);
     setFileError('');
     setError(''); setOpen(true);
   };
@@ -243,6 +261,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
     });
     const { data: fileData } = await supabase.from('sale_files').select('*').eq('sale_id', s.id).order('created_at');
     setFiles((fileData as SaleFile[]) ?? []);
+    loadSaleExpenses(s.id);
     setFileError('');
     const { data: si } = await supabase.from('sale_items').select('*').eq('sale_id', s.id);
     const itemRows = ((si as SaleItem[]) ?? []).map((r) => ({
@@ -441,7 +460,8 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
     const cost = Number(form.delivery_cost) || 0;
     const totalCost = rows.reduce((s, r) => s + (r.part_id ? unitCostOf(r) * r.quantity : 0), 0);
     const ded = t * (Number(form.nf_tax) + Number(form.nf_fee) + Number(form.salesperson_commission) + Number(form.card_fee_percent)) / 100;
-    return { gross: t + fee, ded, cost, totalCost, net: t + fee - ded - cost - totalCost };
+    const expenses = saleExpenses.reduce((s, e) => s + Number(e.amount), 0);
+    return { gross: t + fee, ded, cost, totalCost, expenses, net: t + fee - ded - cost - totalCost - expenses };
   };
 
   return (
@@ -465,7 +485,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
         />
         <select className="input sm:w-48" value={sellerFilter} onChange={(e) => setSellerFilter(e.target.value)}>
           <option value="">Todos os vendedores</option>
-          {sellers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          {sellers.filter((s) => s.is_seller !== false).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           <option value="__none">Sem vendedor</option>
         </select>
         <div className="relative flex-1">
@@ -510,7 +530,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
                   const t = Number(s.total_amount) + Number(s.delivery_fee || 0);
                   const ded = t * (Number(s.nf_tax) + Number(s.nf_fee) + Number(s.salesperson_commission) + Number(s.card_fee_percent)) / 100;
                   const cogs = costBySale[s.id] ?? 0;
-                  const net = t - ded - Number(s.delivery_cost || 0) - cogs;
+                  const net = t - ded - Number(s.delivery_cost || 0) - cogs - (expBySale[s.id] ?? 0);
                   return (
                     <Fragment key={s.id}>
                       <tr className="hover:bg-slate-50/50 transition cursor-pointer" onClick={() => openEdit(s, true)}>
@@ -625,11 +645,11 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
                     setForm({ ...form, seller_id: e.target.value, ...(pct > 0 ? { salesperson_commission: pct } : {}) });
                   }}>
                   <option value="">— Selecione —</option>
-                  {sellers.filter((x) => x.active || x.id === form.seller_id).map((x) => (
+                  {sellers.filter((x) => (x.active && x.is_seller !== false) || x.id === form.seller_id).map((x) => (
                     <option key={x.id} value={x.id}>{x.name}{x.active ? '' : ' (inativo)'}</option>
                   ))}
                 </select>
-                {sellers.length === 0 && <p className="text-xs text-amber-600 mt-1">Nenhum vendedor cadastrado — cadastre em Vendedores.</p>}
+                {sellers.length === 0 && <p className="text-xs text-amber-600 mt-1">Nenhum vendedor cadastrado — cadastre em Colaboradores.</p>}
               </Field>
               <Field label="Data">
                 <input
@@ -801,13 +821,14 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
               </Field>
             </div>
             {(() => {
-              const { gross, ded, cost, totalCost, net } = netCalc();
+              const { gross, ded, cost, totalCost, expenses, net } = netCalc();
               return computedTotal > 0 ? (
                 <div className="bg-slate-50 rounded-xl p-4 grid grid-cols-2 sm:grid-cols-5 gap-3 text-sm">
                   <div><div className="text-xs text-slate-400 font-semibold uppercase">Bruto c/ entrega</div><div className="font-semibold text-slate-900">{BRL(gross)}</div></div>
                   <div><div className="text-xs text-slate-400 font-semibold uppercase">Custo das peças</div><div className="font-semibold text-red-600">- {BRL(totalCost)}</div></div>
                   <div><div className="text-xs text-slate-400 font-semibold uppercase">Deduções</div><div className="font-semibold text-red-600">- {BRL(ded)}</div></div>
                   <div><div className="text-xs text-slate-400 font-semibold uppercase">Custo entrega</div><div className="font-semibold text-red-600">- {BRL(cost)}</div></div>
+                  {expenses > 0 && <div><div className="text-xs text-slate-400 font-semibold uppercase">Despesas</div><div className="font-semibold text-red-600">- {BRL(expenses)}</div></div>}
                   <div><div className="text-xs text-slate-400 font-semibold uppercase">Líquido</div><div className="font-semibold text-emerald-600">{BRL(net)}</div></div>
                 </div>
               ) : null;
@@ -867,6 +888,47 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
 
             <Field label="Observações"><textarea className={inputCls} rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
             </fieldset>
+
+            {/* Despesas de colaboradores ligadas a esta venda */}
+            <div className="border-t border-slate-200 pt-4">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-semibold text-slate-600 uppercase tracking-wide">
+                  Despesas da venda (reembolso a colaboradores)
+                </span>
+                {editing && (
+                  <button type="button" onClick={() => setExpenseModal(null)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-600 hover:text-sky-700">
+                    <Plus size={14} /> Lançar despesa
+                  </button>
+                )}
+              </div>
+              {!editing ? (
+                <p className="text-xs text-slate-400">Salve a venda primeiro para lançar despesas.</p>
+              ) : saleExpenses.length === 0 ? (
+                <p className="text-xs text-slate-400">Nenhuma despesa lançada (combustível, pedágio, hospedagem...).</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {saleExpenses.map((e) => (
+                    <div key={e.id} className="flex items-center gap-3 bg-slate-50 rounded-lg px-3 py-2 text-sm">
+                      <span className="text-slate-500 w-20 shrink-0">{formatDate(e.expense_date)}</span>
+                      <span className="font-medium text-slate-800 shrink-0">{sellerName(e.collaborator_id) || '—'}</span>
+                      <span className="text-slate-500 truncate">{e.category}{e.description ? ` · ${e.description}` : ''}</span>
+                      {e.file_path && (
+                        <button type="button" className="text-sky-600 shrink-0" title={e.file_name ?? 'Comprovante'}
+                          onClick={() => openExpenseFile(e.file_path!, setFileError)}><Paperclip size={14} /></button>
+                      )}
+                      <span className="ml-auto font-semibold shrink-0">{BRL(e.amount)}</span>
+                      {e.reimbursed ? <Badge tone="green">Reembolsado</Badge> : <Badge tone="amber">Pendente</Badge>}
+                      <button type="button" className="icon-btn shrink-0" title="Editar" onClick={() => setExpenseModal(e)}><Pencil size={14} /></button>
+                    </div>
+                  ))}
+                  <div className="text-right text-xs text-slate-500 pt-1">
+                    Total: <strong>{BRL(saleExpenses.reduce((s, e) => s + Number(e.amount), 0))}</strong> — já descontado do Líquido
+                  </div>
+                </div>
+              )}
+            </div>
+
             {viewing ? (
               editing?.service_order_id ? (
                 <div className="flex justify-end pt-2"><button className="btn-primary" onClick={() => setOpen(false)}>Fechar</button></div>
@@ -904,6 +966,12 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
             onCancel={() => setConfirmSync(false)}
           />
         </Modal>
+      )}
+
+      {expenseModal !== undefined && editing && (
+        <ExpenseModal expense={expenseModal} saleId={editing.id}
+          onClose={() => setExpenseModal(undefined)}
+          onSaved={() => { setExpenseModal(undefined); loadSaleExpenses(editing.id); loadExpenseSums(); }} />
       )}
 
       {deleteId && (

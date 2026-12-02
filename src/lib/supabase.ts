@@ -92,10 +92,29 @@ export type Seller = {
   email: string | null;
   phone: string | null;
   commission_percent: number;
+  is_seller: boolean;
   active: boolean;
   notes: string | null;
   created_at: string;
 };
+
+export type SaleExpense = {
+  id: string;
+  sale_id: string | null;
+  collaborator_id: string;
+  expense_date: string;
+  category: string;
+  description: string | null;
+  amount: number;
+  file_path: string | null;
+  file_name: string | null;
+  reimbursed: boolean;
+  reimbursed_date: string | null;
+  reimbursed_method: string | null;
+  created_at: string;
+};
+
+export const EXPENSE_CATEGORIES = ['Combustível', 'Pedágio', 'Estacionamento', 'Hospedagem', 'Alimentação', 'Passagem', 'Frete/Correios', 'Uber/Táxi', 'Outros'] as const;
 
 export type CustomerGroup = {
   id: string;
