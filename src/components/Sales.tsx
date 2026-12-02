@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState, useRef } from 'react';
 import { Plus, Pencil, Trash2, Receipt, Search, Paperclip, FileText, X, ExternalLink, ChevronDown, ChevronRight, Layers } from 'lucide-react';
-import { supabase, type Sale, type Customer, type SaleFile, type SaleItem, type Part, type PartUnit, type PartStock, BRL, formatDate } from '../lib/supabase';
+import { supabase, type Sale, type Customer, type SaleFile, type SaleItem, type Part, type PartUnit, type PartStock, type Seller, BRL, formatDate } from '../lib/supabase';
 import CustomerPicker from './CustomerPicker';
 import { Modal, Field, Badge, EmptyState, PageHeader, ConfirmDelete, ConfirmFinancialSync, statusTone, ViewEditFooter } from './ui';
 import { useSessionState } from '../lib/useSessionState';
@@ -11,7 +11,7 @@ const SALE_STATUS = ['Pendente', 'Em andamento', 'Concluída', 'Cancelada'] as c
 const SALE_PAYMENT_METHODS = ['PIX', 'Cartão de crédito', 'Cartão de débito', 'Boleto', 'Transferência', 'Dinheiro', 'Troca/Permuta'] as const;
 
 const emptyForm = {
-  code: '', customer_id: '', status: 'Pendente', payment_method: '',
+  code: '', customer_id: '', seller_id: '', status: 'Pendente', payment_method: '',
   sale_date: new Date().toISOString().slice(0, 10),
   currency: 'BRL', total_amount: 0, installment_count: 1, installment_interval_days: 30,
   first_installment_date: new Date().toISOString().slice(0, 10),
@@ -36,6 +36,8 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
   const [customerFilter, setCustomerFilter] = useState('');
   const [groupFilter, setGroupFilter] = useState('');
   const [groupNames, setGroupNames] = useState<Map<string, string>>(new Map());
+  const [sellers, setSellers] = useState<Seller[]>([]);
+  const [sellerFilter, setSellerFilter] = useState('');
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Sale | null>(null);
   const [form, setForm] = useState(emptyForm);
@@ -87,6 +89,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
     setLoading(true);
     setError('');
     try {
+      supabase.from('sellers').select('*').order('name').then(({ data }) => setSellers((data as Seller[]) ?? []));
       supabase.from('customer_groups').select('id, name').then(({ data }) =>
         setGroupNames(new Map(((data as { id: string; name: string }[]) ?? []).map((g) => [g.id, g.name]))));
       const [cRes, pRes, piRes, siRes, unitsRes, stockRes, cpRes] = await Promise.all([
@@ -156,6 +159,8 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
   useEffect(() => { load(); }, []);
 
   // Clientes que têm venda, com a quantidade — alimenta o filtro por cliente.
+  const sellerName = (id: string | null | undefined) => (id ? sellers.find((x) => x.id === id)?.name ?? '' : '');
+
   const groupOf = (customerId: string | null | undefined) => {
     const gid = customers.find((c) => c.id === customerId)?.group_id;
     return gid ? groupNames.get(gid) ?? '' : '';
@@ -170,6 +175,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     let list = customerFilter ? items.filter((s) => s.customer_id === customerFilter) : items;
+    if (sellerFilter) list = list.filter((s) => (sellerFilter === '__none' ? !s.seller_id : s.seller_id === sellerFilter));
     if (groupFilter) {
       const ids = new Set(customers.filter((c) => groupFilter === '__none' ? !c.group_id : c.group_id === groupFilter).map((c) => c.id));
       list = list.filter((s) => s.customer_id && ids.has(s.customer_id));
@@ -179,11 +185,12 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
         s.code.toLowerCase().includes(q) ||
         s.customer?.name.toLowerCase().includes(q) ||
         groupOf(s.customer_id).toLowerCase().includes(q) ||
+        sellerName(s.seller_id).toLowerCase().includes(q) ||
         s.status.toLowerCase().includes(q)
       );
     }
     return list;
-  }, [items, query, customerFilter, groupFilter, customers, groupNames]);
+  }, [items, query, customerFilter, groupFilter, sellerFilter, customers, groupNames]);
 
   const computedTotal = useMemo(
     () => rows.reduce((sum, r) => sum + (r.part_id ? r.quantity * r.unit_price : 0), 0),
@@ -224,7 +231,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
     // Venda gerada por OS não tem itens de estoque: só consulta por aqui.
     setViewing(view || !!s.service_order_id);
     setForm({
-      code: s.code, customer_id: s.customer_id ?? '', status: s.status, payment_method: s.payment_method ?? '',
+      code: s.code, customer_id: s.customer_id ?? '', seller_id: s.seller_id ?? '', status: s.status, payment_method: s.payment_method ?? '',
       sale_date: s.sale_date, currency: s.currency, total_amount: Number(s.total_amount) || 0,
       installment_count: s.installment_count, installment_interval_days: s.installment_interval_days,
       first_installment_date: s.first_installment_date ?? s.sale_date,
@@ -305,6 +312,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
     if (validRows.length === 0) return 'Adicione ao menos uma peça à venda.';
     if (!form.customer_id) return 'Selecione um cliente.';
     if (!form.payment_method) return 'Selecione a forma de pagamento.';
+    if (!editing && !form.seller_id) return 'Selecione o vendedor.';
     return null;
   };
 
@@ -319,6 +327,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
       const total = validRows.reduce((s, r) => s + r.quantity * r.unit_price, 0);
       const payload = {
         customer_id: form.customer_id || null,
+        seller_id: form.seller_id || null,
         status: form.status,
         payment_method: form.payment_method || null,
         sale_date: form.sale_date,
@@ -439,7 +448,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
     <div>
       <PageHeader
         title="Vendas"
-        subtitle={customerFilter || groupFilter || query ? `${filtered.length} de ${items.length} vendas` : `${items.length} vendas registradas`}
+        subtitle={customerFilter || groupFilter || sellerFilter || query ? `${filtered.length} de ${items.length} vendas` : `${items.length} vendas registradas`}
         action={<button className="btn-primary" onClick={openNew}><Plus size={16} /> Nova venda</button>}
       />
 
@@ -454,12 +463,17 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
           emptyLabel={groupFilter ? 'Todos os clientes do grupo' : 'Todos os clientes'}
           label={(c) => `${c.name} (${(c as typeof customersWithSales[number]).salesCount})`}
         />
+        <select className="input sm:w-48" value={sellerFilter} onChange={(e) => setSellerFilter(e.target.value)}>
+          <option value="">Todos os vendedores</option>
+          {sellers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          <option value="__none">Sem vendedor</option>
+        </select>
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
-          <input className="input pl-10" placeholder="Buscar por nº da venda, cliente ou status..." value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input className="input pl-10" placeholder="Buscar por nº da venda, cliente, vendedor ou status..." value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
-        {(customerFilter || groupFilter || query) && (
-          <button className="btn-ghost shrink-0" onClick={() => { setCustomerFilter(''); setGroupFilter(''); setQuery(''); }}>
+        {(customerFilter || groupFilter || sellerFilter || query) && (
+          <button className="btn-ghost shrink-0" onClick={() => { setCustomerFilter(''); setGroupFilter(''); setSellerFilter(''); setQuery(''); }}>
             <X size={15} /> Limpar
           </button>
         )}
@@ -481,6 +495,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
                   <th className="th">Venda</th>
                   <th className="th">Grupo</th>
                   <th className="th">Cliente</th>
+                  <th className="th">Vendedor</th>
                   <th className="th">Data</th>
                   <th className="th">Parcelas</th>
                   <th className="th">Status</th>
@@ -508,6 +523,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
                           {s.customer?.name ?? '—'}
                           {s.service_order_id && <span className="ml-2 align-middle"><Badge tone="violet">Serviço</Badge></span>}
                         </td>
+                        <td className="td text-slate-600 whitespace-nowrap">{sellerName(s.seller_id) || <span className="text-slate-400">—</span>}</td>
                         <td className="td text-slate-500">{formatDate(s.sale_date)}</td>
                         <td className="td text-slate-600">
                           {s.installment_count}x
@@ -531,7 +547,7 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
                       {expandedId === s.id && (
                         <tr className="bg-slate-50/60">
                           <td></td>
-                          <td colSpan={10} className="px-5 py-3">
+                          <td colSpan={11} className="px-5 py-3">
                             {expandedLoading === s.id ? (
                               <div className="text-xs text-slate-400 py-2">Carregando peças...</div>
                             ) : (expandedItems[s.id]?.length ?? 0) === 0 ? (
@@ -599,6 +615,21 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
                   onChange={(id) => setForm({ ...form, customer_id: id })}
                   onNewCustomer={onNewCustomer}
                 />
+              </Field>
+              <Field label="Vendedor">
+                <select className={inputCls} value={form.seller_id}
+                  onChange={(e) => {
+                    const sel = sellers.find((x) => x.id === e.target.value);
+                    const pct = Number(sel?.commission_percent) || 0;
+                    // Sugere a comissão padrão do vendedor (dá para ajustar abaixo).
+                    setForm({ ...form, seller_id: e.target.value, ...(pct > 0 ? { salesperson_commission: pct } : {}) });
+                  }}>
+                  <option value="">— Selecione —</option>
+                  {sellers.filter((x) => x.active || x.id === form.seller_id).map((x) => (
+                    <option key={x.id} value={x.id}>{x.name}{x.active ? '' : ' (inativo)'}</option>
+                  ))}
+                </select>
+                {sellers.length === 0 && <p className="text-xs text-amber-600 mt-1">Nenhum vendedor cadastrado — cadastre em Vendedores.</p>}
               </Field>
               <Field label="Data">
                 <input

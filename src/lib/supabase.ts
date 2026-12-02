@@ -86,6 +86,17 @@ export type Customer = {
   created_at: string;
 };
 
+export type Seller = {
+  id: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  commission_percent: number;
+  active: boolean;
+  notes: string | null;
+  created_at: string;
+};
+
 export type CustomerGroup = {
   id: string;
   name: string;
@@ -169,6 +180,7 @@ export type Sale = {
   // Venda gerada por uma Ordem de Serviço: sem itens de estoque, custo do reparo à parte.
   service_order_id: string | null;
   service_cost: number;
+  seller_id: string | null;
   sale_date: string;
   total_amount: number;
   currency: string;

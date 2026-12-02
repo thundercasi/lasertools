@@ -3,7 +3,7 @@ import logo from './assets/logo.png';
 import {
   LayoutDashboard, Package, Truck, ShoppingCart, Receipt, Users as UsersIcon,
   Wallet, Boxes, Menu, X, ClipboardList, ListChecks, History, Wrench, Settings as SettingsIcon,
-  LogOut, Loader2, ShieldAlert, KeyRound, Globe, BookOpen, HandCoins, Hammer,
+  LogOut, Loader2, ShieldAlert, KeyRound, Globe, BookOpen, HandCoins, Hammer, BadgeCheck,
 } from 'lucide-react';
 import { useSessionState } from './lib/useSessionState';
 import { useAuth } from './lib/useAuth';
@@ -29,11 +29,12 @@ import PortalAdmin from './components/PortalAdmin';
 import Portfolio from './components/Portfolio';
 import Loans from './components/Loans';
 import ServiceOrders from './components/ServiceOrders';
+import Sellers from './components/Sellers';
 
 type ViewId =
   | 'dashboard' | 'parts' | 'suppliers' | 'orders' | 'purchases' | 'purchase_suggestions'
   | 'sales' | 'customers' | 'financial' | 'payables' | 'maintenance'
-  | 'competition' | 'settings' | 'users' | 'part_history' | 'portal_admin' | 'portfolio' | 'loans' | 'service_orders';
+  | 'competition' | 'settings' | 'users' | 'part_history' | 'portal_admin' | 'portfolio' | 'loans' | 'service_orders' | 'sellers';
 
 // undefined roles = every role can see it (besides 'sem_papel', which never
 // sees anything — gated separately, before the menu even renders).
@@ -53,6 +54,7 @@ const navGroups: NavGroup[] = [
       { id: 'parts', label: 'Peças', icon: Boxes, roles: ['admin', 'vendedor', 'estoque_compras'] },
       { id: 'suppliers', label: 'Fornecedores', icon: Truck, roles: ['admin', 'estoque_compras'] },
       { id: 'customers', label: 'Clientes', icon: UsersIcon, roles: ['admin', 'vendedor'] },
+      { id: 'sellers', label: 'Vendedores', icon: BadgeCheck, roles: ['admin', 'vendedor', 'financeiro'] },
       { id: 'competition', label: 'Concorrentes', icon: UsersIcon, roles: ['admin', 'estoque_compras'] },
     ],
   },
@@ -168,6 +170,7 @@ export default function App() {
       case 'portfolio': return <Portfolio />;
       case 'loans': return <Loans />;
       case 'service_orders': return <ServiceOrders />;
+      case 'sellers': return <Sellers />;
     }
   };
 
