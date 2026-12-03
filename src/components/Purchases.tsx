@@ -1,11 +1,12 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, ShoppingCart, Search, Plane, CheckCircle2, X as XIcon, ChevronDown, ChevronRight } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Plus, Pencil, Trash2, ShoppingCart, Search, Plane, CheckCircle2, X as XIcon, ChevronDown, ChevronRight, Paperclip, FileText, ExternalLink } from 'lucide-react';
 import { supabase, type Purchase, type Supplier, type Part, type PurchaseItem, money, BRL, formatDate } from '../lib/supabase';
 import { useUsdRate } from '../lib/useUsdRate';
 import { useSessionState } from '../lib/useSessionState';
 import { Modal, Field, Badge, EmptyState, PageHeader, ConfirmDelete, ConfirmFinancialSync, statusTone, ViewEditFooter } from './ui';
 
 type ItemRow = { part_id: string; condition: string; quantity: number; unit_cost: number; serial_number: string };
+type PurchaseFile = { id: string; purchase_id: string; file_name: string; file_path: string; content_type: string | null; file_size: number | null; created_at: string };
 const inputCls = 'input';
 
 const PAYMENT_METHODS = ['PIX', 'Cartão', 'Boleto', 'Troca/Permuta'] as const;
@@ -78,6 +79,51 @@ export default function Purchases({ openId, onOpenConsumed }: { openId?: string;
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [expandedItems, setExpandedItems] = useState<Record<string, PurchaseItem[]>>({});
   const [expandedLoading, setExpandedLoading] = useState<string | null>(null);
+
+  // Anexos (invoice, comprovante do câmbio, DI, NF...) — bucket privado, abertos por link temporário.
+  const [files, setFiles] = useState<PurchaseFile[]>([]);
+  const [fileError, setFileError] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const loadFiles = async (purchaseId: string) => {
+    const { data } = await supabase.from('purchase_files').select('*').eq('purchase_id', purchaseId).order('created_at');
+    setFiles((data as PurchaseFile[]) ?? []);
+  };
+
+  const uploadFile = async (file: File) => {
+    if (!editing) return;
+    setFileError(''); setUploading(true);
+    try {
+      const ext = file.name.split('.').pop();
+      const path = `purchases/${editing.id}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+      const { error: upErr } = await supabase.storage.from('sale-files').upload(path, file);
+      if (upErr) { setFileError(`Falha ao enviar "${file.name}": ${upErr.message}`); return; }
+      const { data: rec, error: dbErr } = await supabase.from('purchase_files').insert({
+        purchase_id: editing.id, file_name: file.name, file_path: path,
+        content_type: file.type || null, file_size: file.size,
+      }).select().single();
+      if (dbErr) { await supabase.storage.from('sale-files').remove([path]); setFileError(`Falha ao registrar "${file.name}": ${dbErr.message}`); return; }
+      setFiles((prev) => [...prev, rec as PurchaseFile]);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  // A janela é aberta antes da chamada para o navegador não bloquear o pop-up.
+  const openFile = async (f: PurchaseFile) => {
+    const win = window.open('', '_blank');
+    const { data, error: e } = await supabase.storage.from('sale-files').createSignedUrl(f.file_path, 300);
+    if (e || !data?.signedUrl) { win?.close(); setFileError(`Não foi possível abrir "${f.file_name}": ${e?.message ?? 'link indisponível'}`); return; }
+    if (win) win.location.href = data.signedUrl; else window.location.href = data.signedUrl;
+  };
+
+  const removeFile = async (f: PurchaseFile) => {
+    if (!window.confirm(`Excluir o anexo "${f.file_name}"?`)) return;
+    await supabase.storage.from('sale-files').remove([f.file_path]);
+    await supabase.from('purchase_files').delete().eq('id', f.id);
+    setFiles((prev) => prev.filter((x) => x.id !== f.id));
+  };
 
   const toggleExpand = async (id: string) => {
     if (expandedId === id) { setExpandedId(null); return; }
@@ -171,6 +217,7 @@ export default function Purchases({ openId, onOpenConsumed }: { openId?: string;
     setEditing(null);
     setForm({ ...emptyForm, code: `COMP-${String(maxNum + 1).padStart(4, '0')}`, rate_confirmed: true, first_installment_date: emptyForm.purchase_date });
     setRows([{ part_id: '', condition: 'Novo', quantity: 1, unit_cost: 0, serial_number: '' }]);
+    setFiles([]); setFileError('');
     setError(''); setOpen(true);
   };
 
@@ -217,6 +264,8 @@ export default function Purchases({ openId, onOpenConsumed }: { openId?: string;
       serial_number: r.serial_number ?? '',
     })));
     if (!pi || pi.length === 0) setRows([{ part_id: '', condition: 'Novo', quantity: 1, unit_cost: 0, serial_number: '' }]);
+    setFileError('');
+    loadFiles(p.id);
     setError(''); setOpen(true);
   };
 
@@ -437,6 +486,10 @@ export default function Purchases({ openId, onOpenConsumed }: { openId?: string;
 
   const remove = async () => {
     if (!deleteId) return;
+    // Os registros de anexo somem em cascata; os arquivos do storage, apagamos aqui.
+    const { data: pf } = await supabase.from('purchase_files').select('file_path').eq('purchase_id', deleteId);
+    const paths = ((pf as { file_path: string }[]) ?? []).map((f) => f.file_path);
+    if (paths.length) await supabase.storage.from('sale-files').remove(paths);
     await supabase.from('purchases').delete().eq('id', deleteId);
     setExpandedItems((prev) => {
       const next = { ...prev };
@@ -870,6 +923,56 @@ export default function Purchases({ openId, onOpenConsumed }: { openId?: string;
                   />
                 </Field>
               </div>
+            </div>
+
+            {/* Anexos */}
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-semibold text-slate-600 uppercase tracking-wide">Anexos (invoice, câmbio, DI, NF, comprovantes)</span>
+                {editing && (
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={uploading}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-600 hover:text-sky-700 disabled:opacity-50"
+                  >
+                    <Paperclip size={14} /> {uploading ? 'Enviando...' : 'Anexar arquivo'}
+                  </button>
+                )}
+              </div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  const selected = Array.from(e.target.files ?? []);
+                  selected.forEach(uploadFile);
+                  e.target.value = '';
+                }}
+              />
+              {!editing && <p className="text-xs text-slate-400">Salve a compra primeiro para poder anexar arquivos.</p>}
+              {fileError && <div className="text-sm text-red-600 bg-red-50 rounded-lg p-3 mb-2 break-words">{fileError}</div>}
+              {files.length > 0 ? (
+                <div className="space-y-2">
+                  {files.map((f) => (
+                    <div key={f.id} className="flex items-center gap-3 bg-slate-50 rounded-lg p-3">
+                      <FileText size={16} className="text-slate-400 shrink-0" />
+                      <a href="#" onClick={(e) => { e.preventDefault(); openFile(f); }} className="text-sm text-slate-700 hover:text-sky-600 hover:underline truncate flex items-center gap-1">
+                        {f.file_name} <ExternalLink size={11} className="inline" />
+                      </a>
+                      <span className="text-xs text-slate-400 ml-auto shrink-0">
+                        {f.file_size ? `${(f.file_size / 1024).toFixed(0)} KB` : ''}
+                      </span>
+                      <button type="button" onClick={() => removeFile(f)} className="text-slate-400 hover:text-red-600 shrink-0">
+                        <XIcon size={15} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : editing ? (
+                <p className="text-xs text-slate-400">Nenhum arquivo anexado.</p>
+              ) : null}
             </div>
 
             <Field label="Observações"><textarea className={inputCls} rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
