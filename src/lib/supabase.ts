@@ -158,6 +158,10 @@ export type Purchase = {
   installment_interval_days: number;
   first_installment_date: string | null;
   related_sale_id: string | null;
+  usd_amount: number | null;
+  brl_paid: number | null;
+  iof_percent: number | null;
+  total_usd: number | null;
   notes: string | null;
   created_at: string;
   supplier?: Supplier | null;

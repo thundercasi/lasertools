@@ -19,7 +19,9 @@ type PurchaseStatus = typeof PURCHASE_STATUS[number];
 
 const emptyForm = {
   code: '', supplier_id: '', is_import: false, currency: 'BRL', exchange_rate: 0,
-  iof_value: 0, rate_confirmed: true,
+  rate_confirmed: true,
+  // Câmbio: dólares comprados, R$ pagos ao banco (com IOF) e o % de IOF embutido.
+  usd_amount: 0, brl_paid: 0, iof_percent: 3.5,
   status: 'Pendente' as PurchaseStatus, payment_status: 'Pendente' as PaymentStatus,
   purchase_date: new Date().toISOString().slice(0, 10), notes: '',
   payment_method: 'PIX' as PaymentMethod, first_installment_date: '',
@@ -172,8 +174,11 @@ export default function Purchases() {
     setForm({
       code: p.code, supplier_id: p.supplier_id ?? '', is_import: p.is_import,
       currency: p.currency, exchange_rate: p.currency === 'BRL' ? 1 : (Number(p.exchange_rate) || 1),
-      iof_value: Number(p.iof) || 0,
-      rate_confirmed: p.rate_confirmed, status: p.status as PurchaseStatus,
+      rate_confirmed: p.rate_confirmed,
+      usd_amount: Number(p.usd_amount) || 0,
+      brl_paid: Number(p.brl_paid) || 0,
+      // Compras antigas não têm o %: deduzido do IOF gravado (0 se não houve IOF).
+      iof_percent: p.iof_percent != null ? Number(p.iof_percent) : 0, status: p.status as PurchaseStatus,
       payment_status: (PAYMENT_STATUS.includes(p.payment_status as PaymentStatus) ? p.payment_status : 'Pendente') as PaymentStatus,
       purchase_date: p.purchase_date, notes: p.notes ?? '',
       payment_method: (PAYMENT_METHODS.includes(p.payment_method as PaymentMethod) ? p.payment_method : 'PIX') as PaymentMethod,
@@ -186,6 +191,12 @@ export default function Purchases() {
       import_tax: Number(p.import_tax) || 0,
     });
     const { data: pi } = await supabase.from('purchase_items').select('*').eq('purchase_id', p.id);
+    if (p.currency === 'USD' && p.iof_percent == null && Number(p.iof) > 0) {
+      const usdTot = ((pi ?? []) as any[]).reduce((s, r) => s + Number(r.quantity) * Number(r.unit_cost), 0)
+        + (Number(p.freight) || 0) + (Number(p.other_expenses) || 0);
+      const base = usdTot * (Number(p.exchange_rate) || 0);
+      if (base > 0) setForm((f) => ({ ...f, iof_percent: Math.round((Number(p.iof) / base) * 100000) / 1000 }));
+    }
     setRows((pi ?? []).map((r: any) => ({
       // unit_cost stays the raw value the user typed, in the purchase's own
       // currency — unit_cost_total (R$, apportioned) is not editable here,
@@ -220,21 +231,35 @@ export default function Purchases() {
     }));
   };
 
-  const setIofValue = (v: number) => setForm((f) => ({ ...f, iof_value: v }));
-
   const freight = Number(form.freight) || 0;
   const otherExpenses = Number(form.other_expenses) || 0;
-  // Import tax and IOF are always entered directly in R$ and are never
-  // converted — both are added at the very end, on top of the
-  // BRL-converted subtotal.
+  // A taxa de importação é sempre informada direto em R$.
   const importTax = !form.is_import ? 0 : (Number(form.import_tax) || 0);
-  const iofAmountBRL = !form.is_import ? 0 : (Number(form.iof_value) || 0);
-  const exchangeRate = Number(form.exchange_rate) || 1;
-  const toBRL = (v: number) => (form.currency === 'USD' ? v * exchangeRate : v);
 
   const itemsTotal = computedTotal; // in form.currency
   const foreignExtras = freight + otherExpenses; // in form.currency
+
+  // ── Câmbio ─────────────────────────────────────────────────────────────
+  // Como no comprovante do banco: R$ pagos = valor do câmbio (já com spread)
+  // + IOF, e o IOF é X% sobre o valor do câmbio. Então:
+  //   valor do câmbio = R$ pagos / (1 + IOF%)      IOF = R$ pagos − valor do câmbio
+  //   taxa de câmbio  = valor do câmbio / US$ comprados
+  // Sem o valor pago (compra ainda não fechada), usa a taxa estimada + IOF%.
+  const isUSD = form.currency === 'USD';
+  const usdTotal = isUSD ? itemsTotal + foreignExtras : 0;
+  const usdBought = Number(form.usd_amount) > 0 ? Number(form.usd_amount) : usdTotal;
+  const brlPaid = Number(form.brl_paid) || 0;
+  const iofPct = Number(form.iof_percent) || 0;
+  const paidMode = isUSD && brlPaid > 0 && usdBought > 0;
+  const fxBase = paidMode ? brlPaid / (1 + iofPct / 100) : 0;
+  const fxIof = paidMode ? brlPaid - fxBase : 0;
+  const exchangeRate = !isUSD ? 1 : paidMode ? fxBase / usdBought : (Number(form.exchange_rate) || 0);
+  const effectiveRate = paidMode ? brlPaid / usdBought : exchangeRate * (1 + iofPct / 100);
+  const toBRL = (v: number) => (isUSD ? v * exchangeRate : v);
+
   const subtotalBRL = toBRL(itemsTotal + foreignExtras);
+  // IOF desta compra (se comprou mais dólares do que a compra usa, só a parte proporcional).
+  const iofAmountBRL = isUSD ? subtotalBRL * iofPct / 100 : 0;
   // Total geral is always expressed in R$, since import tax and IOF can
   // never be converted and everything else must be brought to the same
   // currency before summing.
@@ -246,7 +271,7 @@ export default function Purchases() {
   const validateForm = (): string | null => {
     const validRows = rows.filter((r) => r.part_id);
     if (validRows.length === 0) return 'Adicione ao menos uma peça à compra.';
-    if (form.currency === 'USD' && Number(form.exchange_rate) === 0) return 'Informe a taxa de câmbio.';
+    if (isUSD && !paidMode && !(Number(form.exchange_rate) > 0)) return 'Informe o valor pago em R$ pelos dólares ou uma taxa de câmbio estimada.';
     return null;
   };
 
@@ -263,9 +288,15 @@ export default function Purchases() {
         supplier_id: form.supplier_id || null,
         is_import: form.is_import,
         currency: form.currency,
-        exchange_rate: Number(form.exchange_rate),
-        iof: iofAmountBRL,
-        rate_confirmed: form.currency === 'BRL' ? true : form.rate_confirmed,
+        exchange_rate: Math.round(exchangeRate * 10000) / 10000,
+        iof: Math.round(iofAmountBRL * 100) / 100,
+        iof_type: 'percent',
+        // Câmbio confirmado = já se sabe quanto o banco cobrou.
+        rate_confirmed: !isUSD || paidMode,
+        usd_amount: isUSD ? usdBought : null,
+        brl_paid: paidMode ? brlPaid : null,
+        iof_percent: isUSD ? iofPct : null,
+        total_usd: isUSD ? usdTotal : null,
         status: form.status,
         // payment_status is intentionally NOT sent — it's derived from the
         // installments by a DB trigger; writing it here would overwrite it.
@@ -464,7 +495,14 @@ export default function Purchases() {
                         <Badge tone={p.payment_status === 'Concluída' ? 'green' : p.payment_status === 'Parcial' ? 'blue' : 'amber'}>{p.payment_status}</Badge>
                         {p.installment_count > 1 && <span className="ml-1.5 text-xs text-slate-400">{p.installment_count}x</span>}
                       </td>
-                      <td className="td text-right font-semibold text-slate-900">{BRL(Number(p.total_amount))}</td>
+                      <td className="td text-right whitespace-nowrap">
+                        <div className="font-semibold text-slate-900">{BRL(Number(p.total_amount))}</div>
+                        {p.currency === 'USD' && p.total_usd != null && (
+                          <div className="text-xs text-slate-500" title={p.rate_confirmed ? `câmbio ${Number(p.exchange_rate).toFixed(4)}` : 'câmbio estimado'}>
+                            {money(Number(p.total_usd), 'USD')}{!p.rate_confirmed && ' · estimado'}
+                          </div>
+                        )}
+                      </td>
                       <td className="td">
                         <div className="flex justify-end gap-1" onClick={(e) => e.stopPropagation()}>
                           <button className="icon-btn" onClick={() => openEdit(p)}><Pencil size={15} /></button>
@@ -550,47 +588,12 @@ export default function Purchases() {
               </label>
               {form.is_import && (
                 <div className="space-y-4">
-                  <div className="grid sm:grid-cols-3 gap-4">
+                  <div className="grid sm:grid-cols-2 gap-4">
                     <Field label="Moeda">
                       <select className={inputCls} value={form.currency} onChange={(e) => setCurrency(e.target.value)}>
                         <option value="BRL">BRL (R$)</option>
-                        <option value="USD">USD ($)</option>
+                        <option value="USD">USD (US$)</option>
                       </select>
-                    </Field>
-                    <Field label="Taxa de câmbio" hint={form.currency === 'BRL' ? '(não se aplica)' : usd.loading && Number(form.exchange_rate) === 0 ? 'buscando cotação do dia...' : ''}>
-                      <input
-                        type="number" step="0.0001" className={inputCls}
-                        value={form.exchange_rate === 0 ? '' : form.exchange_rate}
-                        placeholder={form.currency === 'USD' ? String(usd.effectiveRate ?? '') : ''}
-                        disabled={form.currency === 'BRL'}
-                        onChange={(e) => setForm({ ...form, exchange_rate: e.target.value === '' ? 0 : Number(e.target.value) })}
-                      />
-                    </Field>
-                    <div className="flex items-end">
-                      <label className={`flex items-center gap-2.5 ${form.currency === 'BRL' ? 'cursor-default' : 'cursor-pointer'} pb-2.5`}>
-                        <input
-                          type="checkbox"
-                          checked={form.rate_confirmed}
-                          disabled={form.currency === 'BRL'}
-                          onChange={(e) => setForm({ ...form, rate_confirmed: e.target.checked })}
-                          className="w-4 h-4 rounded text-sky-600 focus:ring-sky-500"
-                        />
-                        <span className="text-sm text-slate-700 inline-flex items-center gap-1">
-                          <CheckCircle2 size={14} className={form.rate_confirmed ? 'text-emerald-500' : 'text-slate-400'} />
-                          Taxa confirmada{form.currency === 'BRL' && ' (fixa p/ BRL)'}
-                        </span>
-                      </label>
-                    </div>
-                  </div>
-                  <div className="grid sm:grid-cols-2 gap-4">
-                    <Field label="Valor IOF (R$)" hint={form.is_import ? 'compõe o custo total' : 'só se aplica a importação'}>
-                      <input
-                        type="number" step="0.01"
-                        className={inputCls}
-                        value={form.iof_value}
-                        disabled={!form.is_import}
-                        onChange={(e) => setIofValue(Number(e.target.value))}
-                      />
                     </Field>
                     <Field label="Taxa de importação (valor fixo, R$)" hint="compõe o custo total">
                       <input
@@ -601,6 +604,71 @@ export default function Purchases() {
                       />
                     </Field>
                   </div>
+
+                  {isUSD && (
+                    <div className="bg-white rounded-xl border border-sky-100 p-4 space-y-4">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-sm font-semibold text-slate-800">Câmbio</span>
+                        {paidMode
+                          ? <Badge tone="green"><CheckCircle2 size={12} className="inline -mt-0.5 mr-1" />Câmbio confirmado</Badge>
+                          : <Badge tone="amber">Câmbio estimado — informe o valor pago quando fechar</Badge>}
+                      </div>
+                      <div className="grid sm:grid-cols-3 gap-4">
+                        <Field label="Dólares comprados (US$)" hint={`vazio = total da compra (${money(usdTotal, 'USD')})`}>
+                          <input
+                            type="number" step="0.01" min={0} className={inputCls}
+                            value={form.usd_amount === 0 ? '' : form.usd_amount}
+                            placeholder={usdTotal ? usdTotal.toFixed(2) : ''}
+                            onChange={(e) => setForm({ ...form, usd_amount: e.target.value === '' ? 0 : Number(e.target.value) })}
+                          />
+                        </Field>
+                        <Field label="Valor pago em R$ (com IOF)" hint="o total que saiu da conta">
+                          <input
+                            type="number" step="0.01" min={0} className={inputCls}
+                            value={form.brl_paid === 0 ? '' : form.brl_paid}
+                            placeholder="ex.: 43013.17"
+                            onChange={(e) => setForm({ ...form, brl_paid: e.target.value === '' ? 0 : Number(e.target.value) })}
+                          />
+                        </Field>
+                        <Field label="IOF (%)" hint="embutido no valor pago">
+                          <input
+                            type="number" step="0.01" min={0} className={inputCls}
+                            value={form.iof_percent}
+                            onChange={(e) => setForm({ ...form, iof_percent: Number(e.target.value) })}
+                          />
+                        </Field>
+                      </div>
+
+                      {paidMode ? (
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 rounded-lg p-3 text-sm">
+                          <div><div className="text-xs text-slate-400 font-semibold uppercase">Valor do câmbio</div><div className="font-semibold text-slate-800">{BRL(fxBase)}</div><div className="text-[11px] text-slate-400">sem IOF (inclui spread)</div></div>
+                          <div><div className="text-xs text-slate-400 font-semibold uppercase">IOF ({iofPct}%)</div><div className="font-semibold text-slate-800">{BRL(fxIof)}</div></div>
+                          <div><div className="text-xs text-slate-400 font-semibold uppercase">Taxa de câmbio</div><div className="font-bold text-sky-700">R$ {exchangeRate.toFixed(4)}</div><div className="text-[11px] text-slate-400">por US$, sem IOF</div></div>
+                          <div><div className="text-xs text-slate-400 font-semibold uppercase">Custo efetivo</div><div className="font-semibold text-slate-800">R$ {effectiveRate.toFixed(4)}</div><div className="text-[11px] text-slate-400">por US$, com IOF</div></div>
+                        </div>
+                      ) : (
+                        <div className="grid sm:grid-cols-3 gap-4 items-end">
+                          <Field label="Taxa de câmbio estimada" hint={usd.loading && Number(form.exchange_rate) === 0 ? 'buscando cotação do dia...' : 'cotação do dia + spread'}>
+                            <input
+                              type="number" step="0.0001" className={inputCls}
+                              value={form.exchange_rate === 0 ? '' : form.exchange_rate}
+                              placeholder={String(usd.effectiveRate ?? '')}
+                              onChange={(e) => setForm({ ...form, exchange_rate: e.target.value === '' ? 0 : Number(e.target.value) })}
+                            />
+                          </Field>
+                          <p className="sm:col-span-2 text-xs text-slate-500 pb-2.5">
+                            Enquanto o valor pago não for informado, o custo usa esta taxa + IOF de {iofPct}%
+                            {exchangeRate > 0 && <> (≈ R$ {effectiveRate.toFixed(4)} por US$)</>}.
+                          </p>
+                        </div>
+                      )}
+                      {paidMode && Math.abs(usdBought - usdTotal) > 0.009 && usdTotal > 0 && (
+                        <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">
+                          Foram comprados {money(usdBought, 'USD')}, mas a compra soma {money(usdTotal, 'USD')}: o custo usa a taxa acima só sobre {money(usdTotal, 'USD')} (IOF proporcional).
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -721,11 +789,17 @@ export default function Purchases() {
                         <span className="font-semibold text-slate-700">{money(otherExpenses, form.currency)}</span>
                       </div>
                     )}
-                    {form.currency === 'USD' && (
-                      <div className="flex justify-between gap-6">
-                        <span className="text-slate-500">Subtotal convertido:</span>
-                        <span className="font-semibold text-slate-700">{BRL(subtotalBRL)} <span className="text-slate-400 font-normal">(câmbio {exchangeRate})</span></span>
-                      </div>
+                    {isUSD && (
+                      <>
+                        <div className="flex justify-between gap-6 border-t border-slate-200 pt-1">
+                          <span className="text-slate-600 font-semibold">Total em US$:</span>
+                          <span className="font-bold text-slate-900">{money(usdTotal, 'USD')}</span>
+                        </div>
+                        <div className="flex justify-between gap-6">
+                          <span className="text-slate-500">Convertido em R$:</span>
+                          <span className="font-semibold text-slate-700">{BRL(subtotalBRL)} <span className="text-slate-400 font-normal">(câmbio {exchangeRate.toFixed(4)}{paidMode ? '' : ', estimado'})</span></span>
+                        </div>
+                      </>
                     )}
                     {importTax > 0 && (
                       <div className="flex justify-between gap-6">
@@ -735,7 +809,7 @@ export default function Purchases() {
                     )}
                     {iofAmountBRL > 0 && (
                       <div className="flex justify-between gap-6">
-                        <span className="text-slate-500">IOF (R$):</span>
+                        <span className="text-slate-500">IOF ({iofPct}%):</span>
                         <span className="font-semibold text-slate-700">{BRL(iofAmountBRL)}</span>
                       </div>
                     )}
