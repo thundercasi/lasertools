@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Wallet, CheckCircle2, Clock, AlertCircle, Bell, Search, Undo2 } from 'lucide-react';
-import { supabase, type Installment, BRL, formatDate } from '../lib/supabase';
+import { supabase, type Installment, BRL, money, formatDate } from '../lib/supabase';
 import { Modal, Field, Badge, EmptyState, PageHeader } from './ui';
 
-export default function Payables() {
+export default function Payables({ onOpenPurchase }: { onOpenPurchase?: (purchaseId: string) => void } = {}) {
   const [items, setItems] = useState<Installment[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<'all' | 'pending' | 'overdue' | 'paid' | 'today'>('all');
@@ -44,6 +44,7 @@ export default function Payables() {
     if (q) {
       list = list.filter((i) =>
         (i.supplier?.name ?? '').toLowerCase().includes(q) ||
+        (i.purchase?.code ?? '').toLowerCase().includes(q) ||
         (i.maintenance?.part?.name ?? '').toLowerCase().includes(q) ||
         (i.maintenance?.provider ?? '').toLowerCase().includes(q) ||
         String(i.installment_number).includes(q)
@@ -159,7 +160,7 @@ export default function Payables() {
         </div>
         <div className="relative sm:ml-auto sm:w-64">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
-          <input className="input pl-10" placeholder="Buscar fornecedor, peça ou prestador..." value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input className="input pl-10" placeholder="Buscar fornecedor, nº da compra, peça ou prestador..." value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
       </div>
 
@@ -174,6 +175,7 @@ export default function Payables() {
               <thead className="bg-slate-50 border-b border-slate-200">
                 <tr>
                   <th className="th">Origem</th>
+                  <th className="th">Compra</th>
                   <th className="th">Vencimento</th>
                   <th className="th">Parcela</th>
                   <th className="th">Status</th>
@@ -200,6 +202,22 @@ export default function Payables() {
                           i.supplier?.name ?? '—'
                         )}
                       </td>
+                      <td className="td whitespace-nowrap">
+                        {i.purchase ? (
+                          <>
+                            {onOpenPurchase ? (
+                              <button type="button" className="font-medium text-sky-700 hover:underline" title="Abrir a compra"
+                                onClick={() => onOpenPurchase(i.purchase!.id)}>{i.purchase.code}</button>
+                            ) : (
+                              <div className="font-medium text-slate-800">{i.purchase.code}</div>
+                            )}
+                            <div className="text-xs text-slate-400">
+                              total {BRL(Number(i.purchase.total_amount))}
+                              {i.purchase.currency === 'USD' && i.purchase.total_usd != null && <> · {money(Number(i.purchase.total_usd), 'USD')}</>}
+                            </div>
+                          </>
+                        ) : <span className="text-slate-400">—</span>}
+                      </td>
                       <td className="td text-slate-500">
                         <div className="flex items-center gap-1.5">
                           {formatDate(i.due_date)}
@@ -207,9 +225,17 @@ export default function Payables() {
                           {overdue && <span className="text-xs font-semibold text-red-600 bg-red-50 px-1.5 py-0.5 rounded">atrasada</span>}
                         </div>
                       </td>
-                      <td className="td text-slate-600">#{i.installment_number}</td>
+                      <td className="td text-slate-600 whitespace-nowrap">
+                        #{i.installment_number}
+                        {i.purchase?.installment_count ? <span className="text-xs text-slate-400"> de {i.purchase.installment_count}</span> : null}
+                      </td>
                       <td className="td">
                         {i.paid ? <Badge tone="green">Pago</Badge> : Number(i.paid_amount || 0) > 0 ? <Badge tone="blue">Parcial</Badge> : overdue ? <Badge tone="red">Atrasado</Badge> : dueToday ? <Badge tone="amber">Vence hoje</Badge> : <Badge tone="blue">Pendente</Badge>}
+                        {i.paid_date && Number(i.paid_amount || 0) > 0 && (
+                          <div className="text-xs text-slate-400 mt-1 whitespace-nowrap">
+                            {i.paid ? 'paga em' : 'última baixa'} {formatDate(i.paid_date)}
+                          </div>
+                        )}
                       </td>
                       <td className="td text-right">
                         <div className="font-semibold text-slate-900">{BRL(i.paid ? i.paid_amount : i.amount)}</div>

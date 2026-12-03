@@ -24,7 +24,7 @@ type SaleRow = { part_id: string; condition: string; part_unit_id: string; quant
 
 const inputCls = 'input';
 
-export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } = {}) {
+export default function Sales({ onNewCustomer, openId, onOpenConsumed }: { onNewCustomer?: () => void; openId?: string; onOpenConsumed?: () => void } = {}) {
   const [items, setItems] = useState<Sale[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [stockParts, setStockParts] = useState<Part[]>([]);
@@ -163,6 +163,15 @@ export default function Sales({ onNewCustomer }: { onNewCustomer?: () => void } 
   };
 
   useEffect(() => { load(); }, []);
+
+  // Veio de outra tela (Contas a Receber) para ver uma venda específica.
+  useEffect(() => {
+    if (!openId || loading) return;
+    const s = items.find((x) => x.id === openId);
+    if (s) openEdit(s, true);
+    onOpenConsumed?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openId, loading, items]);
 
   // Clientes que têm venda, com a quantidade — alimenta o filtro por cliente.
   const loadExpenseSums = async () => {

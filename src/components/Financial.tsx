@@ -3,7 +3,7 @@ import { Wallet, CheckCircle2, Clock, AlertCircle, Bell, Search, Undo2, Barcode,
 import { supabase, type Installment, type Boleto, BRL, formatDate, functionErrorMessage } from '../lib/supabase';
 import { Modal, Field, Badge, EmptyState, PageHeader } from './ui';
 
-export default function Financial() {
+export default function Financial({ onOpenSale }: { onOpenSale?: (saleId: string) => void } = {}) {
   const [items, setItems] = useState<Installment[]>([]);
   const [boletos, setBoletos] = useState<Record<string, Boleto>>({});
   const [loading, setLoading] = useState(true);
@@ -294,7 +294,12 @@ export default function Financial() {
                       <td className="td whitespace-nowrap">
                         {i.sale ? (
                           <>
-                            <div className="font-medium text-slate-800">{i.sale.code}</div>
+                            {onOpenSale ? (
+                              <button type="button" className="font-medium text-sky-700 hover:underline" title="Abrir a venda"
+                                onClick={() => onOpenSale(i.sale!.id)}>{i.sale.code}</button>
+                            ) : (
+                              <div className="font-medium text-slate-800">{i.sale.code}</div>
+                            )}
                             <div className="text-xs text-slate-400">total {BRL(Number(i.sale.total_amount) + Number(i.sale.delivery_fee || 0))}</div>
                           </>
                         ) : '—'}

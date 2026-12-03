@@ -124,6 +124,8 @@ export default function App() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
   const [autoOpenNewCustomer, setAutoOpenNewCustomer] = useState(false);
+  // Abrir um registro específico em outra tela (ex.: a compra de uma parcela de Contas a Pagar).
+  const [openRecord, setOpenRecord] = useState<{ view: ViewId; id: string } | null>(null);
 
   const goToNewCustomer = () => {
     setAutoOpenNewCustomer(true);
@@ -150,6 +152,10 @@ export default function App() {
     .filter((g) => g.items.length > 0);
   const navItems = visibleGroups.flatMap((g) => g.items);
   const current = navItems.find((n) => n.id === view) ?? navItems[0];
+  const canSee = (v: ViewId) => navItems.some((n) => n.id === v);
+  const goToRecord = (v: ViewId, id: string) => { setOpenRecord({ view: v, id }); setView(v); };
+  const openIdFor = (v: ViewId) => (openRecord?.view === v ? openRecord.id : undefined);
+  const consumeOpen = () => setOpenRecord(null);
 
   const render = () => {
     switch (current.id) {
@@ -158,13 +164,13 @@ export default function App() {
       case 'maintenance': return <MaintenanceScreen />;
       case 'suppliers': return <Suppliers />;
       case 'orders': return <Orders />;
-      case 'purchases': return <Purchases />;
+      case 'purchases': return <Purchases openId={openIdFor('purchases')} onOpenConsumed={consumeOpen} />;
       case 'purchase_suggestions': return <PurchaseSuggestions />;
       case 'part_history': return <PartHistory />;
-      case 'sales': return <Sales onNewCustomer={goToNewCustomer} />;
+      case 'sales': return <Sales onNewCustomer={goToNewCustomer} openId={openIdFor('sales')} onOpenConsumed={consumeOpen} />;
       case 'customers': return <Customers autoOpenNew={autoOpenNewCustomer} onAutoOpenNewConsumed={() => setAutoOpenNewCustomer(false)} />;
-      case 'financial': return <Financial />;
-      case 'payables': return <Payables />;
+      case 'financial': return <Financial onOpenSale={canSee('sales') ? (id) => goToRecord('sales', id) : undefined} />;
+      case 'payables': return <Payables onOpenPurchase={canSee('purchases') ? (id) => goToRecord('purchases', id) : undefined} />;
       case 'competition': return <Competition />;
       case 'settings': return <Settings />;
       case 'users': return <UsersScreen myId={session.user.id} />;

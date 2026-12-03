@@ -33,7 +33,7 @@ const emptyForm = {
   freight: 0, other_expenses: 0, import_tax: 0,
 };
 
-export default function Purchases() {
+export default function Purchases({ openId, onOpenConsumed }: { openId?: string; onOpenConsumed?: () => void } = {}) {
   const usd = useUsdRate();
   const [items, setItems] = useState<Purchase[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
@@ -125,6 +125,15 @@ export default function Purchases() {
   };
 
   useEffect(() => { load(); }, []);
+
+  // Veio de outra tela (Contas a Pagar) para ver uma compra específica.
+  useEffect(() => {
+    if (!openId || loading) return;
+    const p = items.find((x) => x.id === openId);
+    if (p) openEdit(p, true);
+    onOpenConsumed?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openId, loading, items]);
 
   useEffect(() => {
     if (open && !editing) {
