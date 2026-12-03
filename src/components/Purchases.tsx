@@ -17,11 +17,14 @@ type PaymentStatus = typeof PAYMENT_STATUS[number];
 const PURCHASE_STATUS = ['Pendente', 'Aguardando Entrega', 'Concluída'] as const;
 type PurchaseStatus = typeof PURCHASE_STATUS[number];
 
+// IOF da compra de dólares: sempre 3,5%. Compras antigas guardam o % que tiveram.
+const IOF_PERCENT = 3.5;
+
 const emptyForm = {
   code: '', supplier_id: '', is_import: false, currency: 'BRL', exchange_rate: 0,
   rate_confirmed: true,
   // Câmbio: dólares comprados, R$ pagos ao banco (com IOF) e o % de IOF embutido.
-  usd_amount: 0, brl_paid: 0, iof_percent: 3.5,
+  usd_amount: 0, brl_paid: 0, iof_percent: IOF_PERCENT,
   status: 'Pendente' as PurchaseStatus, payment_status: 'Pendente' as PaymentStatus,
   purchase_date: new Date().toISOString().slice(0, 10), notes: '',
   payment_method: 'PIX' as PaymentMethod, first_installment_date: '',
@@ -249,7 +252,8 @@ export default function Purchases() {
   const usdTotal = isUSD ? itemsTotal + foreignExtras : 0;
   const usdBought = Number(form.usd_amount) > 0 ? Number(form.usd_amount) : usdTotal;
   const brlPaid = Number(form.brl_paid) || 0;
-  const iofPct = Number(form.iof_percent) || 0;
+  // Com o valor pago informado, o IOF é sempre 3,5%. Só compra antiga ainda estimada mantém o % que tinha.
+  const iofPct = brlPaid > 0 ? IOF_PERCENT : (form.iof_percent == null ? IOF_PERCENT : Number(form.iof_percent) || 0);
   const paidMode = isUSD && brlPaid > 0 && usdBought > 0;
   const fxBase = paidMode ? brlPaid / (1 + iofPct / 100) : 0;
   const fxIof = paidMode ? brlPaid - fxBase : 0;
@@ -630,12 +634,11 @@ export default function Purchases() {
                             onChange={(e) => setForm({ ...form, brl_paid: e.target.value === '' ? 0 : Number(e.target.value) })}
                           />
                         </Field>
-                        <Field label="IOF (%)" hint="embutido no valor pago">
-                          <input
-                            type="number" step="0.01" min={0} className={inputCls}
-                            value={form.iof_percent}
-                            onChange={(e) => setForm({ ...form, iof_percent: Number(e.target.value) })}
-                          />
+                        <Field label="IOF" hint="fixo, embutido no valor pago">
+                          <div className="input bg-slate-50 text-slate-700 cursor-default">
+                            {iofPct.toLocaleString('pt-BR', { maximumFractionDigits: 3 })}%
+                            {iofPct !== IOF_PERCENT && <span className="text-xs text-slate-400"> (compra antiga)</span>}
+                          </div>
                         </Field>
                       </div>
 
