@@ -195,6 +195,7 @@ export default function Purchases({ openId, onOpenConsumed }: { openId?: string;
     const q = query.trim().toLowerCase();
     if (!q) return items;
     return items.filter((p) =>
+      p.code.toLowerCase().includes(q) ||
       (p.supplier?.name ?? '').toLowerCase().includes(q) ||
       p.status.toLowerCase().includes(q)
     );
@@ -532,6 +533,7 @@ export default function Purchases({ openId, onOpenConsumed }: { openId?: string;
               <thead className="bg-slate-50 border-b border-slate-200">
                 <tr>
                   <th className="th w-8"></th>
+                  <th className="th">Compra</th>
                   <th className="th">Fornecedor</th>
                   <th className="th">Data</th>
                   <th className="th">Pagamento</th>
@@ -548,6 +550,7 @@ export default function Purchases({ openId, onOpenConsumed }: { openId?: string;
                       <td className="td text-slate-400 hover:text-slate-700" title="Ver itens" onClick={(e) => { e.stopPropagation(); toggleExpand(p.id); }}>
                         {expandedId === p.id ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                       </td>
+                      <td className="td font-semibold text-slate-900 whitespace-nowrap">{p.code}</td>
                       <td className="td">
                         <div className="flex items-center gap-2">
                           {p.is_import && <Plane size={14} className="text-sky-500" />}
@@ -579,7 +582,7 @@ export default function Purchases({ openId, onOpenConsumed }: { openId?: string;
                     {expandedId === p.id && (
                       <tr key={`${p.id}-expanded`} className="bg-slate-50/60">
                         <td></td>
-                        <td colSpan={7} className="px-5 py-3">
+                        <td colSpan={8} className="px-5 py-3">
                           {p.payment_method === 'Troca/Permuta' && (
                             <div className="text-xs text-sky-700 bg-sky-50 rounded-lg px-2.5 py-1.5 mb-2 inline-block">
                               🔄 Troca/Permuta{p.related_sale ? ` — venda ${p.related_sale.code} (${p.related_sale.customer?.name ?? '—'})` : ''}
