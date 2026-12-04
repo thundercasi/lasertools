@@ -238,9 +238,10 @@ export default function Payables({ onOpenPurchase }: { onOpenPurchase?: (purchas
                         )}
                       </td>
                       <td className="td text-right">
-                        <div className="font-semibold text-slate-900">{BRL(i.paid ? i.paid_amount : i.amount)}</div>
+                        {/* Em aberto mostra o SALDO (valor − baixas parciais), para a coluna somar igual aos cards. */}
+                        <div className="font-semibold text-slate-900">{BRL(i.paid ? i.paid_amount : Number(i.amount) - Number(i.paid_amount || 0))}</div>
                         {!i.paid && Number(i.paid_amount || 0) > 0 && (
-                          <div className="text-xs font-normal text-blue-600">restam {BRL(Number(i.amount) - Number(i.paid_amount || 0))}</div>
+                          <div className="text-xs font-normal text-blue-600 whitespace-nowrap">de {BRL(i.amount)} · pago {BRL(i.paid_amount)}</div>
                         )}
                       </td>
                       <td className="td text-right">
@@ -266,6 +267,22 @@ export default function Payables({ onOpenPurchase }: { onOpenPurchase?: (purchas
                   );
                 })}
               </tbody>
+              {filtered.length > 0 && (() => {
+                const aberto = filtered.filter((i) => !i.paid).reduce((s, i) => s + Number(i.amount) - Number(i.paid_amount || 0), 0);
+                const pago = filtered.reduce((s, i) => s + Number(i.paid_amount || 0), 0);
+                return (
+                  <tfoot className="bg-slate-50 border-t border-slate-200">
+                    <tr>
+                      <td className="td font-semibold text-slate-700" colSpan={5}>{filtered.length} parcela(s)</td>
+                      <td className="td text-right whitespace-nowrap">
+                        <div className="font-bold text-slate-900">{BRL(aberto)}</div>
+                        <div className="text-xs text-slate-500">em aberto{pago > 0 ? ` · pago ${BRL(pago)}` : ''}</div>
+                      </td>
+                      <td className="td"></td>
+                    </tr>
+                  </tfoot>
+                );
+              })()}
             </table>
           </div>
         )}
