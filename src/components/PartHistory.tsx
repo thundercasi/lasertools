@@ -1,21 +1,24 @@
 import { useEffect, useMemo, useState } from 'react';
 import { History, Search, ShoppingCart, Receipt } from 'lucide-react';
 import { supabase, BRL, formatDate, type Part } from '../lib/supabase';
+import { useSessionState } from '../lib/useSessionState';
 import { PageHeader, EmptyState } from './ui';
 
 type PurchaseRow = {
   id: string; quantity: number; unit_cost: number; unit_cost_total: number; condition: string; serial_number: string | null;
-  purchase: { code: string; purchase_date: string; supplier: { name: string } | null } | null;
+  purchase: { id: string; code: string; purchase_date: string; supplier: { name: string } | null } | null;
 };
 type SaleRow = {
   id: string; quantity: number; unit_price: number; condition: string; serial_number: string | null;
-  sale: { code: string; sale_date: string; customer: { name: string } | null } | null;
+  sale: { id: string; code: string; sale_date: string; customer: { name: string } | null } | null;
 };
 
-export default function PartHistory() {
+export default function PartHistory({ onOpenPurchase, onOpenSale }: { onOpenPurchase?: (id: string) => void; onOpenSale?: (id: string) => void } = {}) {
   const [parts, setParts] = useState<Part[]>([]);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<Part | null>(null);
+  // Guarda a peça escolhida para reabrir o histórico ao voltar de uma compra/venda.
+  const [savedPartId, setSavedPartId] = useSessionState<string | null>('history:partId', null);
   const [purchases, setPurchases] = useState<PurchaseRow[]>([]);
   const [sales, setSales] = useState<SaleRow[]>([]);
   const [loadingParts, setLoadingParts] = useState(true);
@@ -24,8 +27,11 @@ export default function PartHistory() {
   useEffect(() => {
     (async () => {
       const { data } = await supabase.from('parts').select('*').order('name');
-      setParts((data as Part[]) ?? []);
+      const list = (data as Part[]) ?? [];
+      setParts(list);
       setLoadingParts(false);
+      const saved = savedPartId ? list.find((x) => x.id === savedPartId) : undefined;
+      if (saved) selectPart(saved);
     })();
   }, []);
 
@@ -39,16 +45,17 @@ export default function PartHistory() {
 
   const selectPart = async (p: Part) => {
     setSelected(p);
+    setSavedPartId(p.id);
     setLoadingHistory(true);
     const [{ data: pData }, { data: sData }] = await Promise.all([
       supabase
         .from('purchase_items')
-        .select('id, quantity, unit_cost, unit_cost_total, condition, serial_number, purchase:purchase_id(code, purchase_date, supplier:supplier_id(name))')
+        .select('id, quantity, unit_cost, unit_cost_total, condition, serial_number, purchase:purchase_id(id, code, purchase_date, supplier:supplier_id(name))')
         .eq('part_id', p.id)
         .order('created_at', { ascending: false }),
       supabase
         .from('sale_items')
-        .select('id, quantity, unit_price, condition, serial_number, sale:sale_id(code, sale_date, customer:customer_id(name))')
+        .select('id, quantity, unit_price, condition, serial_number, sale:sale_id(id, code, sale_date, customer:customer_id(name))')
         .eq('part_id', p.id)
         .order('created_at', { ascending: false }),
     ]);
@@ -170,7 +177,11 @@ export default function PartHistory() {
                       {purchases.map((r) => (
                         <tr key={r.id} className="hover:bg-slate-50/50">
                           <td className="td text-slate-600">{r.purchase ? formatDate(r.purchase.purchase_date) : '—'}</td>
-                          <td className="td text-slate-500">{r.purchase?.code ?? '—'}</td>
+                          <td className="td text-slate-500">
+                            {r.purchase && onOpenPurchase ? (
+                              <button className="font-medium text-sky-700 hover:underline" title="Abrir a compra" onClick={() => onOpenPurchase(r.purchase!.id)}>{r.purchase.code}</button>
+                            ) : (r.purchase?.code ?? '—')}
+                          </td>
                           <td className="td text-slate-600">{r.purchase?.supplier?.name ?? '—'}</td>
                           <td className="td text-slate-500">{r.condition}</td>
                           <td className="td text-right font-medium">{r.quantity}</td>
@@ -202,7 +213,11 @@ export default function PartHistory() {
                       {sales.map((r) => (
                         <tr key={r.id} className="hover:bg-slate-50/50">
                           <td className="td text-slate-600">{r.sale ? formatDate(r.sale.sale_date) : '—'}</td>
-                          <td className="td text-slate-500">{r.sale?.code ?? '—'}</td>
+                          <td className="td text-slate-500">
+                            {r.sale && onOpenSale ? (
+                              <button className="font-medium text-sky-700 hover:underline" title="Abrir a venda" onClick={() => onOpenSale(r.sale!.id)}>{r.sale.code}</button>
+                            ) : (r.sale?.code ?? '—')}
+                          </td>
                           <td className="td text-slate-600">{r.sale?.customer?.name ?? '—'}</td>
                           <td className="td text-slate-500">{r.condition}</td>
                           <td className="td text-right font-medium">{r.quantity}</td>

@@ -34,7 +34,7 @@ const emptyForm = {
   freight: 0, other_expenses: 0, import_tax: 0,
 };
 
-export default function Purchases({ openId, onOpenConsumed }: { openId?: string; onOpenConsumed?: () => void } = {}) {
+export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { openId?: string; onOpenConsumed?: () => void; onRecordClosed?: () => void } = {}) {
   const usd = useUsdRate();
   const [items, setItems] = useState<Purchase[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
@@ -176,10 +176,20 @@ export default function Purchases({ openId, onOpenConsumed }: { openId?: string;
   useEffect(() => {
     if (!openId || loading) return;
     const p = items.find((x) => x.id === openId);
-    if (p) openEdit(p, true);
+    if (p) { openEdit(p, true); openedByLink.current = true; }
     onOpenConsumed?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openId, loading, items]);
+
+  // Aberta por link (ex.: Histórico da Peça): ao fechar, volta para a tela de origem.
+  const openedByLink = useRef(false);
+  useEffect(() => {
+    if (!open && openedByLink.current) {
+      openedByLink.current = false;
+      onRecordClosed?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   useEffect(() => {
     if (open && !editing) {

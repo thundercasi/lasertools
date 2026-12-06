@@ -24,7 +24,7 @@ type SaleRow = { part_id: string; condition: string; part_unit_id: string; quant
 
 const inputCls = 'input';
 
-export default function Sales({ onNewCustomer, openId, onOpenConsumed }: { onNewCustomer?: () => void; openId?: string; onOpenConsumed?: () => void } = {}) {
+export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordClosed }: { onNewCustomer?: () => void; openId?: string; onOpenConsumed?: () => void; onRecordClosed?: () => void } = {}) {
   const [items, setItems] = useState<Sale[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [stockParts, setStockParts] = useState<Part[]>([]);
@@ -168,10 +168,20 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed }: { onNew
   useEffect(() => {
     if (!openId || loading) return;
     const s = items.find((x) => x.id === openId);
-    if (s) openEdit(s, true);
+    if (s) { openEdit(s, true); openedByLink.current = true; }
     onOpenConsumed?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openId, loading, items]);
+
+  // Aberta por link (ex.: Histórico da Peça): ao fechar, volta para a tela de origem.
+  const openedByLink = useRef(false);
+  useEffect(() => {
+    if (!open && openedByLink.current) {
+      openedByLink.current = false;
+      onRecordClosed?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   // Clientes que têm venda, com a quantidade — alimenta o filtro por cliente.
   const loadExpenseSums = async () => {

@@ -3,7 +3,7 @@ import logo from './assets/logo.png';
 import {
   LayoutDashboard, Package, Truck, ShoppingCart, Receipt, Users as UsersIcon,
   Wallet, Boxes, Menu, X, ClipboardList, ListChecks, History, Wrench, Settings as SettingsIcon,
-  LogOut, Loader2, ShieldAlert, KeyRound, Globe, BookOpen, HandCoins, Hammer, BadgeCheck, Coins,
+  LogOut, Loader2, ShieldAlert, KeyRound, Globe, BookOpen, HandCoins, Hammer, BadgeCheck, Coins, ArrowLeft,
 } from 'lucide-react';
 import { useSessionState } from './lib/useSessionState';
 import { useAuth } from './lib/useAuth';
@@ -126,6 +126,8 @@ export default function App() {
   const [autoOpenNewCustomer, setAutoOpenNewCustomer] = useState(false);
   // Abrir um registro específico em outra tela (ex.: a compra de uma parcela de Contas a Pagar).
   const [openRecord, setOpenRecord] = useState<{ view: ViewId; id: string } | null>(null);
+  // Tela de onde o registro foi aberto (para o botão Voltar e para voltar ao fechar o registro).
+  const [returnTo, setReturnTo] = useSessionState<ViewId | null>('app:returnTo', null);
 
   const goToNewCustomer = () => {
     setAutoOpenNewCustomer(true);
@@ -153,7 +155,9 @@ export default function App() {
   const navItems = visibleGroups.flatMap((g) => g.items);
   const current = navItems.find((n) => n.id === view) ?? navItems[0];
   const canSee = (v: ViewId) => navItems.some((n) => n.id === v);
-  const goToRecord = (v: ViewId, id: string) => { setOpenRecord({ view: v, id }); setView(v); };
+  const goToRecord = (v: ViewId, id: string, back = false) => { setOpenRecord({ view: v, id }); setReturnTo(back ? current.id : null); setView(v); };
+  const goBack = () => { const b = returnTo; setReturnTo(null); if (b) setView(b); };
+  const recordClosed = returnTo ? goBack : undefined;
   const openIdFor = (v: ViewId) => (openRecord?.view === v ? openRecord.id : undefined);
   const consumeOpen = () => setOpenRecord(null);
 
@@ -164,13 +168,18 @@ export default function App() {
       case 'maintenance': return <MaintenanceScreen />;
       case 'suppliers': return <Suppliers />;
       case 'orders': return <Orders />;
-      case 'purchases': return <Purchases openId={openIdFor('purchases')} onOpenConsumed={consumeOpen} />;
+      case 'purchases': return <Purchases openId={openIdFor('purchases')} onOpenConsumed={consumeOpen} onRecordClosed={recordClosed} />;
       case 'purchase_suggestions': return <PurchaseSuggestions />;
-      case 'part_history': return <PartHistory />;
-      case 'sales': return <Sales onNewCustomer={goToNewCustomer} openId={openIdFor('sales')} onOpenConsumed={consumeOpen} />;
+      case 'part_history': return (
+        <PartHistory
+          onOpenPurchase={canSee('purchases') ? (id) => goToRecord('purchases', id, true) : undefined}
+          onOpenSale={canSee('sales') ? (id) => goToRecord('sales', id, true) : undefined}
+        />
+      );
+      case 'sales': return <Sales onNewCustomer={goToNewCustomer} openId={openIdFor('sales')} onOpenConsumed={consumeOpen} onRecordClosed={recordClosed} />;
       case 'customers': return <Customers autoOpenNew={autoOpenNewCustomer} onAutoOpenNewConsumed={() => setAutoOpenNewCustomer(false)} />;
-      case 'financial': return <Financial onOpenSale={canSee('sales') ? (id) => goToRecord('sales', id) : undefined} />;
-      case 'payables': return <Payables onOpenPurchase={canSee('purchases') ? (id) => goToRecord('purchases', id) : undefined} />;
+      case 'financial': return <Financial onOpenSale={canSee('sales') ? (id) => goToRecord('sales', id, true) : undefined} />;
+      case 'payables': return <Payables onOpenPurchase={canSee('purchases') ? (id) => goToRecord('purchases', id, true) : undefined} />;
       case 'competition': return <Competition />;
       case 'settings': return <Settings />;
       case 'users': return <UsersScreen myId={session.user.id} />;
@@ -208,7 +217,7 @@ export default function App() {
                   return (
                     <button
                       key={n.id}
-                      onClick={() => { setView(n.id); setMobileOpen(false); }}
+                      onClick={() => { setView(n.id); setReturnTo(null); setMobileOpen(false); }}
                       className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all ${
                         active
                           ? 'bg-slate-900 text-white shadow-sm'
@@ -262,6 +271,11 @@ export default function App() {
           </div>
         </header>
         <main className="flex-1 overflow-y-auto p-4 lg:p-8">
+          {returnTo && returnTo !== current.id && (
+            <button className="mb-4 inline-flex items-center gap-1.5 text-sm font-medium text-sky-700 hover:text-sky-900" onClick={goBack}>
+              <ArrowLeft size={16} /> Voltar para {navItems.find((n) => n.id === returnTo)?.label ?? 'a tela anterior'}
+            </button>
+          )}
           {render()}
         </main>
       </div>
