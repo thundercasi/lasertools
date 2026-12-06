@@ -733,7 +733,9 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
                         className={`${inputCls} col-span-3`}
                         value={r.part_id}
                         onChange={(e) => {
-                          updateRow(i, { part_id: e.target.value, unit_price: e.target.value ? priceOf(e.target.value, r.condition) : 0, serial_number: '', part_unit_id: '' });
+                          // Trocar a peça de um item que já tem preço mantém o preço digitado.
+                          const keep = Number(r.unit_price) > 0 && !!e.target.value;
+                          updateRow(i, { part_id: e.target.value, unit_price: keep ? r.unit_price : (e.target.value ? priceOf(e.target.value, r.condition) : 0), serial_number: '', part_unit_id: '' });
                         }}
                       >
                         <option value="">— Selecione —</option>
@@ -744,7 +746,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
                       <select
                         className={`${inputCls} col-span-2 text-xs`}
                         value={r.condition}
-                        onChange={(e) => updateRow(i, { condition: e.target.value, part_unit_id: '', ...(r.part_id ? { unit_price: priceOf(r.part_id, e.target.value) } : {}) })}
+                        onChange={(e) => updateRow(i, { condition: e.target.value, part_unit_id: '', ...(r.part_id && !(Number(r.unit_price) > 0) ? { unit_price: priceOf(r.part_id, e.target.value) } : {}) })}
                       >
                         <option value="Novo">Novo ({Number(stockByCondition.find((s) => s.part_id === r.part_id && s.condition === 'Novo')?.disponivel ?? 0)})</option>
                         <option value="Usado">Usado ({Number(stockByCondition.find((s) => s.part_id === r.part_id && s.condition === 'Usado')?.disponivel ?? 0)})</option>

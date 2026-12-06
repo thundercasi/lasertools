@@ -799,7 +799,10 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
                       value={r.part_id}
                       onChange={(e) => {
                         const p = parts.find((x) => x.id === e.target.value);
-                        updateRow(i, { part_id: e.target.value, unit_cost: p ? Number(p.unit_cost) : 0 });
+                        // Trocar a peça de um item que já tem custo mantém o custo digitado. O custo da peça
+                        // está em R$, então só é sugerido em compra em reais.
+                        const keep = Number(r.unit_cost) > 0 && !!p;
+                        updateRow(i, { part_id: e.target.value, unit_cost: keep ? r.unit_cost : (p && form.currency !== 'USD' ? Number(p.unit_cost) : 0) });
                       }}
                     >
                       <option value="">— Selecione —</option>
