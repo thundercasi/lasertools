@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, Wrench, Search, Copy, X, Receipt, ExternalLink } from 'lucide-react';
+import { Plus, Pencil, Trash2, Wrench, Search, Copy, X, Receipt, ExternalLink, HandCoins } from 'lucide-react';
 import { supabase, BRL, formatDate, type Customer, type Part, type Supplier } from '../lib/supabase';
 import CustomerPicker from './CustomerPicker';
 import { Modal, Field, Badge, EmptyState, PageHeader, ConfirmDelete, ViewEditFooter } from './ui';
@@ -55,7 +55,11 @@ type ServiceOrder = {
   sale?: { id: string; code: string } | null;
 };
 
+type TechPay = { id: string; service_order_id: string; supplier_id: string | null; amount: number; paid: boolean; paid_amount: number };
+type PayRow = { supplier_id: string; amount: number; due_date: string; installment_count: number; interval_days: number; already_paid: boolean };
+
 const todayStr = () => new Date().toLocaleDateString('en-CA');
+const addDays = (d: string, n: number) => { const x = new Date(d + 'T00:00:00'); x.setDate(x.getDate() + n); return x.toLocaleDateString('en-CA'); };
 const newItem = (): OsItem => ({
   description: '', part_id: '', serial_number: '', reported_defect: '', diagnosis: '',
   supplier_id: '', item_status: 'Pendente', cost: 0, price: 0,
@@ -91,8 +95,18 @@ export default function ServiceOrders() {
   const [billSaving, setBillSaving] = useState(false);
   const [billError, setBillError] = useState('');
 
+  // Pagamento do técnico (Contas a Pagar)
+  const [techPays, setTechPays] = useState<TechPay[]>([]);
+  const [paying, setPaying] = useState<ServiceOrder | null>(null);
+  const [payRows, setPayRows] = useState<PayRow[]>([]);
+  const [paySaving, setPaySaving] = useState(false);
+  const [payError, setPayError] = useState('');
+
   const load = async () => {
     setLoading(true);
+    supabase.from('installments').select('id, service_order_id, supplier_id, amount, paid, paid_amount')
+      .eq('reference_type', 'service_order')
+      .then(({ data }) => setTechPays((data as TechPay[]) ?? []));
     const [{ data: os, error: e }, { data: c }, { data: p }, { data: s }] = await Promise.all([
       supabase.from('service_orders').select('*, service_order_items(*), sale:sale_id(id, code)').order('received_date', { ascending: false }).order('code', { ascending: false }),
       supabase.from('customers').select('*').order('name'),
@@ -165,18 +179,17 @@ export default function ServiceOrders() {
   });
   const removeItem = (idx: number) => setItems((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : [newItem()]));
 
+  const partLabel = (p: Part) => (p.brand?.trim() ? `${p.name} - ${p.brand.trim()}` : p.name);
+  // A peça vem sempre do cadastro; a descrição é o nome do modelo.
   const pickPart = (idx: number, partId: string) => {
     const p = parts.find((x) => x.id === partId);
-    updateItem(idx, {
-      part_id: partId,
-      ...(p && !items[idx].description.trim() ? { description: p.brand?.trim() ? `${p.name} - ${p.brand.trim()}` : p.name } : {}),
-    });
+    updateItem(idx, { part_id: partId, ...(p ? { description: partLabel(p) } : {}) });
   };
 
   const save = async () => {
-    const valid = items.filter((i) => i.description.trim());
+    const valid = items.filter((i) => i.part_id || i.description.trim());
     if (!header.customer_id) { setFormError('Selecione o cliente.'); return; }
-    if (valid.length === 0) { setFormError('Inclua ao menos um item (descrição da peça).'); return; }
+    if (valid.length === 0) { setFormError('Selecione ao menos uma peça.'); return; }
     setSaving(true);
     setFormError('');
     const payload = {
@@ -259,13 +272,61 @@ export default function ServiceOrders() {
     load();
   };
 
+  // ===== Pagar técnico: gera parcelas no Contas a Pagar =====
+  const paysOf = (osId: string) => techPays.filter((t) => t.service_order_id === osId);
+  const openPaying = (o: ServiceOrder) => {
+    // Uma linha por técnico, com a soma dos custos dos itens dele.
+    const byTech = new Map<string, number>();
+    for (const i of o.service_order_items ?? []) {
+      if (!(Number(i.cost) > 0)) continue;
+      const k = i.supplier_id ?? '';
+      byTech.set(k, (byTech.get(k) ?? 0) + Number(i.cost));
+    }
+    const rows = [...byTech.entries()].map(([supplier_id, amount]) => ({
+      supplier_id, amount: Math.round(amount * 100) / 100, due_date: todayStr(), installment_count: 1, interval_days: 30, already_paid: false,
+    }));
+    setPayRows(rows.length ? rows : [{ supplier_id: '', amount: 0, due_date: todayStr(), installment_count: 1, interval_days: 30, already_paid: false }]);
+    setPayError('');
+    setPaying(o);
+  };
+  const updatePayRow = (idx: number, patch: Partial<PayRow>) => setPayRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+
+  const confirmPaying = async () => {
+    if (!paying) return;
+    const rows = payRows.filter((r) => Number(r.amount) > 0);
+    if (rows.length === 0) { setPayError('Informe o valor a pagar.'); return; }
+    if (rows.some((r) => !r.supplier_id)) { setPayError('Selecione o técnico de cada pagamento.'); return; }
+    setPaySaving(true);
+    setPayError('');
+    const inserts: Record<string, unknown>[] = [];
+    for (const r of rows) {
+      const n = Math.max(1, Number(r.installment_count) || 1);
+      const total = Math.round(Number(r.amount) * 100);
+      const base = Math.floor(total / n);
+      for (let k = 0; k < n; k++) {
+        const cents = k === n - 1 ? total - base * (n - 1) : base;
+        const due = addDays(r.due_date || todayStr(), k * (Number(r.interval_days) || 0));
+        inserts.push({
+          reference_type: 'service_order', reference_id: paying.id, service_order_id: paying.id,
+          supplier_id: r.supplier_id, installment_number: k + 1, amount: cents / 100, due_date: due, currency: 'BRL',
+          ...(r.already_paid ? { paid: true, paid_date: due, paid_amount: cents / 100 } : {}),
+        });
+      }
+    }
+    const { error: e } = await supabase.from('installments').insert(inserts);
+    setPaySaving(false);
+    if (e) { setPayError(e.message); return; }
+    setPaying(null);
+    load();
+  };
+
   const formTotals = totals(items);
 
   return (
     <div>
       <PageHeader
         title="Ordens de Serviço"
-        subtitle="Peças do cliente em reparo — da entrada à entrega. Ao ficar pronta, fature para gerar a venda e o contas a receber."
+        subtitle="Peças do cliente enviadas ao técnico. Fature para gerar o contas a receber do cliente e lance o pagamento do técnico no contas a pagar — em qualquer ordem."
         action={<button className="btn-primary" onClick={openNew}><Plus size={16} /> Nova OS</button>}
       />
       {error && <div className="text-sm text-red-600 bg-red-50 rounded-lg p-3 mb-4">{error}</div>}
@@ -307,7 +368,8 @@ export default function ServiceOrders() {
                   <th className="th">Itens</th>
                   <th className="th">Status</th>
                   <th className="th text-right">Valor</th>
-                  <th className="th">Venda</th>
+                  <th className="th">Cliente (receber)</th>
+                  <th className="th">Técnico (pagar)</th>
                   <th className="th text-right">Ações</th>
                 </tr>
               </thead>
@@ -316,7 +378,7 @@ export default function ServiceOrders() {
                   const its = o.service_order_items ?? [];
                   const t = totals(its);
                   const done = its.filter((i) => i.item_status !== 'Pendente').length;
-                  const canBill = !o.sale_id && (o.status === 'Pronto' || o.status === 'Entregue') && t.price > 0;
+                  const canBill = !o.sale_id && o.status !== 'Cancelado' && t.price > 0;
                   return (
                     <tr key={o.id} className="hover:bg-slate-50/50 transition cursor-pointer" onClick={() => openEdit(o, true)}>
                       <td className="td font-semibold text-slate-900 whitespace-nowrap">{o.code}</td>
@@ -339,6 +401,25 @@ export default function ServiceOrders() {
                             <Receipt size={13} /> Faturar
                           </button>
                         ) : <span className="text-xs text-slate-400">—</span>}
+                      </td>
+                      <td className="td whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                        {(() => {
+                          const pays = paysOf(o.id);
+                          if (pays.length > 0) {
+                            const total = pays.reduce((s, p) => s + Number(p.amount), 0);
+                            const allPaid = pays.every((p) => p.paid);
+                            return (
+                              <span className={`text-sm font-medium ${allPaid ? 'text-emerald-700' : 'text-amber-700'}`}>
+                                {allPaid ? 'Pago' : 'A pagar'} {BRL(total)}
+                              </span>
+                            );
+                          }
+                          return t.cost > 0 && o.status !== 'Cancelado' ? (
+                            <button onClick={() => openPaying(o)} className="text-xs font-semibold px-3 py-1.5 rounded-lg text-amber-700 hover:bg-amber-50 transition inline-flex items-center gap-1">
+                              <HandCoins size={13} /> Lançar {BRL(t.cost)}
+                            </button>
+                          ) : <span className="text-xs text-slate-400">—</span>;
+                        })()}
                       </td>
                       <td className="td" onClick={(e) => e.stopPropagation()}>
                         <div className="flex justify-end gap-1">
@@ -389,47 +470,34 @@ export default function ServiceOrders() {
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <span className="label mb-0">Peças do cliente ({items.length})</span>
-                  <button type="button" className="btn-ghost text-xs px-2 py-1" onClick={() => setItems((p) => [...p, newItem()])}><Plus size={14} /> Adicionar peça</button>
+                  <button type="button" className="btn-ghost text-xs px-2 py-1" onClick={() => setItems((p) => [...p, { ...newItem(), supplier_id: p[p.length - 1]?.supplier_id ?? '' }])}><Plus size={14} /> Adicionar peça</button>
                 </div>
                 <div className="space-y-3">
                   {items.map((it, idx) => (
                     <div key={idx} className="border border-slate-200 rounded-xl p-4 space-y-3 bg-slate-50/40">
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-bold text-slate-400 w-6">#{idx + 1}</span>
-                        <input className={`${inputCls} flex-1`} placeholder="Descrição da peça (ex.: Fonte Excelitas)" value={it.description} onChange={(e) => updateItem(idx, { description: e.target.value })} />
+                        <select className={`${inputCls} flex-1`} value={it.part_id} onChange={(e) => pickPart(idx, e.target.value)}>
+                          <option value="">{it.description && !it.part_id ? `${it.description} (sem cadastro)` : '— Selecione a peça —'}</option>
+                          {parts.map((p) => <option key={p.id} value={p.id}>{partLabel(p)}</option>)}
+                        </select>
                         <select className={`${inputCls} w-40 text-xs`} value={it.item_status} onChange={(e) => updateItem(idx, { item_status: e.target.value })}>
                           {ITEM_STATUS.map((s) => <option key={s} value={s}>{s}</option>)}
                         </select>
                         <button type="button" className="icon-btn" title="Duplicar (mesma peça, outro nº de série)" onClick={() => duplicateItem(idx)}><Copy size={15} /></button>
                         <button type="button" className="icon-btn hover:text-red-600" title="Remover" onClick={() => removeItem(idx)}><X size={15} /></button>
                       </div>
-                      <div className="grid sm:grid-cols-3 gap-3">
-                        <Field label="Modelo do cadastro" hint="opcional">
-                          <select className={`${inputCls} text-xs`} value={it.part_id} onChange={(e) => pickPart(idx, e.target.value)}>
-                            <option value="">—</option>
-                            {parts.map((p) => <option key={p.id} value={p.id}>{p.name}{p.brand?.trim() ? ` — ${p.brand.trim()}` : ''}</option>)}
-                          </select>
-                        </Field>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                         <Field label="Nº de série">
                           <input className={inputCls} value={it.serial_number} onChange={(e) => updateItem(idx, { serial_number: e.target.value })} />
                         </Field>
-                        <Field label="Técnico / fornecedor do reparo" hint="opcional">
-                          <select className={`${inputCls} text-xs`} value={it.supplier_id} onChange={(e) => updateItem(idx, { supplier_id: e.target.value })}>
-                            <option value="">Interno / não definido</option>
+                        <Field label="Técnico">
+                          <select className={inputCls} value={it.supplier_id} onChange={(e) => updateItem(idx, { supplier_id: e.target.value })}>
+                            <option value="">— Selecione —</option>
                             {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                           </select>
                         </Field>
-                      </div>
-                      <div className="grid sm:grid-cols-2 gap-3">
-                        <Field label="Defeito relatado">
-                          <input className={inputCls} value={it.reported_defect} onChange={(e) => updateItem(idx, { reported_defect: e.target.value })} />
-                        </Field>
-                        <Field label="Diagnóstico / serviço feito">
-                          <input className={inputCls} value={it.diagnosis} onChange={(e) => updateItem(idx, { diagnosis: e.target.value })} />
-                        </Field>
-                      </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                        <Field label="Custo (R$)" hint="o que pagamos">
+                        <Field label="Custo (R$)" hint="pago ao técnico">
                           <input type="number" step="0.01" min={0} className={inputCls} value={it.cost || ''} onChange={(e) => updateItem(idx, { cost: Number(e.target.value) })} />
                         </Field>
                         <Field label="Preço (R$)" hint="cobrado do cliente">
@@ -503,12 +571,52 @@ export default function ServiceOrders() {
         </Modal>
       )}
 
+      {paying && (
+        <Modal title={`Pagamento do técnico — ${paying.code}`} onClose={() => setPaying(null)} wide>
+          <div className="space-y-4">
+            <p className="text-sm text-slate-500">
+              Lança o pagamento do reparo em <strong>Contas a Pagar</strong>, independente de o cliente já ter pago.
+            </p>
+            {payError && <div className="text-sm text-red-600 bg-red-50 rounded-lg p-3">{payError}</div>}
+            {payRows.map((r, idx) => (
+              <div key={idx} className="border border-slate-200 rounded-xl p-4 bg-slate-50/40 grid grid-cols-2 sm:grid-cols-6 gap-3 items-end">
+                <div className="col-span-2">
+                  <Field label="Técnico">
+                    <select className="input" value={r.supplier_id} onChange={(e) => updatePayRow(idx, { supplier_id: e.target.value })}>
+                      <option value="">— Selecione —</option>
+                      {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                    </select>
+                  </Field>
+                </div>
+                <Field label="Valor (R$)">
+                  <input type="number" step="0.01" min={0} className="input" value={r.amount || ''} onChange={(e) => updatePayRow(idx, { amount: Number(e.target.value) })} />
+                </Field>
+                <Field label={r.already_paid ? 'Pago em' : 'Vencimento'}>
+                  <input type="date" className="input" value={r.due_date} onChange={(e) => updatePayRow(idx, { due_date: e.target.value })} />
+                </Field>
+                <Field label="Parcelas">
+                  <input type="number" min={1} className="input" value={r.installment_count} onChange={(e) => updatePayRow(idx, { installment_count: Number(e.target.value) })} />
+                </Field>
+                <label className="flex items-center gap-2 text-sm text-slate-600 pb-2.5">
+                  <input type="checkbox" checked={r.already_paid} onChange={(e) => updatePayRow(idx, { already_paid: e.target.checked })} />
+                  Já pago
+                </label>
+              </div>
+            ))}
+            <div className="flex justify-end gap-2 pt-2">
+              <button className="btn-secondary" onClick={() => setPaying(null)}>Cancelar</button>
+              <button className="btn-primary" disabled={paySaving} onClick={confirmPaying}>{paySaving ? 'Lançando...' : 'Lançar no Contas a Pagar'}</button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
       {deleteId && (
         <Modal title="Excluir ordem de serviço" onClose={() => setDeleteId(null)}>
           <ConfirmDelete
-            message={orders.find((o) => o.id === deleteId)?.sale_id
+            message={(orders.find((o) => o.id === deleteId)?.sale_id
               ? 'Excluir esta OS? A venda já gerada continua existindo (exclua-a em Vendas, se for o caso).'
-              : 'Excluir esta OS e todos os seus itens?'}
+              : 'Excluir esta OS e todos os seus itens?') + (paysOf(deleteId).length ? ' O pagamento do técnico lançado no Contas a Pagar também será excluído.' : '')}
             onConfirm={remove}
             onCancel={() => setDeleteId(null)}
           />

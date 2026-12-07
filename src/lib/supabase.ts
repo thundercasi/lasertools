@@ -291,6 +291,7 @@ export type Installment = {
   sale_id: string | null;
   purchase_id: string | null;
   maintenance_id: string | null;
+  service_order_id: string | null;
   customer_id: string | null;
   supplier_id: string | null;
   installment_number: number;
@@ -311,6 +312,7 @@ export type Installment = {
   sale?: Sale | null;
   purchase?: Purchase | null;
   maintenance?: Maintenance | null;
+  service_order?: { id: string; code: string } | null;
 };
 
 export type AppSettings = {

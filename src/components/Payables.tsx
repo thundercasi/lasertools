@@ -18,11 +18,11 @@ export default function Payables({ onOpenPurchase }: { onOpenPurchase?: (purchas
     setLoading(true);
     let res = await supabase
       .from('installments')
-      .select('*, supplier:supplier_id(*), purchase:purchase_id(*), maintenance:maintenance_id(*, part:part_id(*))')
-      .in('reference_type', ['purchase', 'maintenance'])
+      .select('*, supplier:supplier_id(*), purchase:purchase_id(*), maintenance:maintenance_id(*, part:part_id(*)), service_order:service_order_id(id, code)')
+      .in('reference_type', ['purchase', 'maintenance', 'service_order'])
       .order('due_date', { ascending: true });
     if (res.error && /relationship.*schema cache/i.test(res.error.message)) {
-      res = await supabase.from('installments').select('*').in('reference_type', ['purchase', 'maintenance']).order('due_date', { ascending: true });
+      res = await supabase.from('installments').select('*').in('reference_type', ['purchase', 'maintenance', 'service_order']).order('due_date', { ascending: true });
     }
     setItems((res.data as Installment[]) ?? []);
     setLoading(false);
@@ -45,6 +45,7 @@ export default function Payables({ onOpenPurchase }: { onOpenPurchase?: (purchas
       list = list.filter((i) =>
         (i.supplier?.name ?? '').toLowerCase().includes(q) ||
         (i.purchase?.code ?? '').toLowerCase().includes(q) ||
+        (i.service_order?.code ?? '').toLowerCase().includes(q) ||
         (i.maintenance?.part?.name ?? '').toLowerCase().includes(q) ||
         (i.maintenance?.provider ?? '').toLowerCase().includes(q) ||
         String(i.installment_number).includes(q)
@@ -215,6 +216,11 @@ export default function Payables({ onOpenPurchase }: { onOpenPurchase?: (purchas
                               total {BRL(Number(i.purchase.total_amount))}
                               {i.purchase.currency === 'USD' && i.purchase.total_usd != null && <> · {money(Number(i.purchase.total_usd), 'USD')}</>}
                             </div>
+                          </>
+                        ) : i.service_order ? (
+                          <>
+                            <div className="font-medium text-slate-800">🛠 {i.service_order.code}</div>
+                            <div className="text-xs text-slate-400">reparo (técnico)</div>
                           </>
                         ) : <span className="text-slate-400">—</span>}
                       </td>

@@ -112,7 +112,7 @@ export default function FinancialTimeline() {
       const { data } = await supabase
         .from('installments')
         .select('due_date, amount, reference_type, paid, paid_date, paid_amount')
-        .in('reference_type', ['sale', 'purchase', 'maintenance']);
+        .in('reference_type', ['sale', 'purchase', 'maintenance', 'service_order']);
       setItems((data as Installment[]) ?? []);
       setLoading(false);
     })();
