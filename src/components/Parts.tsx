@@ -511,6 +511,36 @@ export default function Parts() {
               </div>
             </div>
 
+            {editing && (() => {
+              const rows = stock.filter((s) => s.part_id === editing.id);
+              const sum = (k: keyof PartStock) => rows.reduce((s, r) => s + (Number(r[k]) || 0), 0);
+              const disp = sum('disponivel');
+              const low = disp <= Number(form.min_stock || 0);
+              const byCond = rows.filter((r) => Number(r.disponivel) !== 0).map((r) => `${r.condition}: ${Number(r.disponivel)}`).join(' · ');
+              return (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className={`rounded-xl px-4 py-3 ${disp < 0 ? 'bg-red-50' : low ? 'bg-amber-50' : 'bg-emerald-50'}`}>
+                    <div className={`text-xs font-semibold uppercase ${disp < 0 ? 'text-red-600' : low ? 'text-amber-600' : 'text-emerald-600'}`}>Disponível</div>
+                    <div className="text-2xl font-bold text-slate-900">{disp}</div>
+                    {byCond && <div className="text-xs text-slate-500">{byCond}</div>}
+                  </div>
+                  <div className="rounded-xl px-4 py-3 bg-slate-50">
+                    <div className="text-xs font-semibold uppercase text-slate-400">A caminho</div>
+                    <div className="text-2xl font-bold text-slate-700">{sum('a_caminho')}</div>
+                    <div className="text-xs text-slate-400">compras não concluídas</div>
+                  </div>
+                  <div className="rounded-xl px-4 py-3 bg-slate-50">
+                    <div className="text-xs font-semibold uppercase text-slate-400">Em manutenção</div>
+                    <div className="text-2xl font-bold text-slate-700">{sum('em_manutencao')}</div>
+                  </div>
+                  <div className="rounded-xl px-4 py-3 bg-slate-50">
+                    <div className="text-xs font-semibold uppercase text-slate-400">Comprado / vendido</div>
+                    <div className="text-2xl font-bold text-slate-700">{sum('comprado')} / {sum('vendido')}</div>
+                  </div>
+                </div>
+              );
+            })()}
+
             <div className="grid sm:grid-cols-2 gap-4">
               <Field label="Nome"><input className={inputCls} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
               <Field label="Part Number" hint="identificador da peça no mercado"><input className={inputCls} value={form.part_number} onChange={(e) => setForm({ ...form, part_number: e.target.value })} /></Field>
