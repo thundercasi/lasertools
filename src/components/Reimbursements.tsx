@@ -9,6 +9,7 @@ import { useSessionState } from '../lib/useSessionState';
 // que falta devolver a cada um é feito aqui.
 
 type ExpenseRow = SaleExpense & {
+  collaborator_id: string;
   sale: { code: string; customer: { name: string } | null } | null;
 };
 type SaleOption = { id: string; code: string; sale_date: string; customer: { name: string } | null };
@@ -24,69 +25,100 @@ export async function openExpenseFile(path: string, onError?: (msg: string) => v
   if (win) win.location.href = data.signedUrl; else window.location.href = data.signedUrl;
 }
 
+/** Campos gravados em sale_expenses (sem o comprovante e a venda). */
+type ExpenseFields = Pick<SaleExpense, 'collaborator_id' | 'expense_date' | 'category' | 'description' | 'amount' | 'reimbursed' | 'reimbursed_date' | 'reimbursed_method'>;
+/** Despesa lançada numa venda ainda não salva: fica na tela até a venda ser gravada. */
+export type ExpenseDraft = ExpenseFields & { file: File | null };
+
+async function uploadReceipt(file: File): Promise<{ path?: string; error?: string }> {
+  const ext = file.name.split('.').pop();
+  const path = `expenses/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const { error } = await supabase.storage.from('sale-files').upload(path, file);
+  return error ? { error: `Falha ao enviar o comprovante: ${error.message}` } : { path };
+}
+
+/** Grava uma despesa que estava em rascunho. Devolve a mensagem de erro, se houver. */
+export async function saveExpenseDraft(draft: ExpenseDraft, saleId: string): Promise<string | null> {
+  const { file, ...fields } = draft;
+  let file_path: string | null = null;
+  if (file) {
+    const up = await uploadReceipt(file);
+    if (up.error) return up.error;
+    file_path = up.path ?? null;
+  }
+  const { error } = await supabase.from('sale_expenses').insert({ ...fields, sale_id: saleId, file_path, file_name: file?.name ?? null });
+  return error?.message ?? null;
+}
+
 /** Formulário de despesa — usado na tela Reembolsos e dentro da venda. */
-export function ExpenseModal({ expense, saleId, onClose, onSaved }: {
+export function ExpenseModal({ expense, saleId, draft, onDraft, onClose, onSaved }: {
   expense?: SaleExpense | null;
   /** Quando aberto de dentro de uma venda, a despesa já fica ligada a ela. */
   saleId?: string;
+  /** Venda nova: devolve a despesa para a tela em vez de gravar. */
+  draft?: ExpenseDraft | null;
+  onDraft?: (d: ExpenseDraft) => void;
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const inSale = !!saleId || !!onDraft;
+  const init = expense ?? draft;
   const [collabs, setCollabs] = useState<Seller[]>([]);
   const [sales, setSales] = useState<SaleOption[]>([]);
   const [form, setForm] = useState({
-    collaborator_id: expense?.collaborator_id ?? '',
-    expense_date: expense?.expense_date ?? today(),
-    category: expense?.category ?? 'Combustível',
-    description: expense?.description ?? '',
-    amount: expense ? Number(expense.amount) : 0,
+    collaborator_id: init?.collaborator_id ?? '',
+    expense_date: init?.expense_date ?? today(),
+    category: init?.category ?? '',
+    description: init?.description ?? '',
+    amount: init ? Number(init.amount) : 0,
     sale_id: expense?.sale_id ?? saleId ?? '',
-    reimbursed: expense?.reimbursed ?? false,
-    reimbursed_date: expense?.reimbursed_date ?? today(),
-    reimbursed_method: expense?.reimbursed_method ?? 'PIX',
+    reimbursed: init?.reimbursed ?? false,
+    reimbursed_date: init?.reimbursed_date ?? today(),
+    reimbursed_method: init?.reimbursed_method ?? 'PIX',
   });
-  const [file, setFile] = useState<File | null>(null);
+  const [file, setFile] = useState<File | null>(draft?.file ?? null);
   const [removeFile, setRemoveFile] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     supabase.from('sellers').select('*').order('name').then(({ data }) => setCollabs((data as Seller[]) ?? []));
-    if (!saleId) {
+    if (!inSale) {
       supabase.from('sales').select('id, code, sale_date, customer:customer_id(name)').order('sale_date', { ascending: false }).limit(300)
         .then(({ data }) => setSales((data as any[]) ?? []));
     }
-  }, [saleId]);
+  }, [inSale]);
 
   const save = async () => {
     setError('');
-    if (!form.collaborator_id) { setError('Selecione o colaborador.'); return; }
+    // Dentro da venda, sem colaborador = paga pela empresa. Em Reembolsos é sempre de alguém.
+    if (!inSale && !form.collaborator_id) { setError('Selecione o colaborador.'); return; }
+    if (!form.category.trim()) { setError('Informe o tipo da despesa.'); return; }
     if (!(Number(form.amount) > 0)) { setError('Informe o valor da despesa.'); return; }
+    const reimbursed = !!form.collaborator_id && form.reimbursed;
+    const fields: ExpenseFields = {
+      collaborator_id: form.collaborator_id || null,
+      expense_date: form.expense_date,
+      category: form.category.trim(),
+      description: form.description.trim() || null,
+      amount: Number(form.amount),
+      reimbursed,
+      reimbursed_date: reimbursed ? form.reimbursed_date : null,
+      reimbursed_method: reimbursed ? form.reimbursed_method : null,
+    };
+    if (onDraft) { onDraft({ ...fields, file }); return; }
     setSaving(true);
     let file_path = removeFile ? null : expense?.file_path ?? null;
     let file_name = removeFile ? null : expense?.file_name ?? null;
     if (file) {
-      const ext = file.name.split('.').pop();
-      const path = `expenses/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
-      const { error: upErr } = await supabase.storage.from('sale-files').upload(path, file);
-      if (upErr) { setSaving(false); setError(`Falha ao enviar o comprovante: ${upErr.message}`); return; }
-      file_path = path; file_name = file.name;
+      const up = await uploadReceipt(file);
+      if (up.error) { setSaving(false); setError(up.error); return; }
+      file_path = up.path ?? null; file_name = file.name;
     }
     if ((removeFile || file) && expense?.file_path) {
       await supabase.storage.from('sale-files').remove([expense.file_path]);
     }
-    const payload = {
-      collaborator_id: form.collaborator_id,
-      expense_date: form.expense_date,
-      category: form.category,
-      description: form.description.trim() || null,
-      amount: Number(form.amount),
-      sale_id: form.sale_id || null,
-      file_path, file_name,
-      reimbursed: form.reimbursed,
-      reimbursed_date: form.reimbursed ? form.reimbursed_date : null,
-      reimbursed_method: form.reimbursed ? form.reimbursed_method : null,
-    };
+    const payload = { ...fields, sale_id: form.sale_id || null, file_path, file_name };
     const { error: e } = expense
       ? await supabase.from('sale_expenses').update(payload).eq('id', expense.id)
       : await supabase.from('sale_expenses').insert(payload);
@@ -98,35 +130,36 @@ export function ExpenseModal({ expense, saleId, onClose, onSaved }: {
   const activeCollabs = collabs.filter((c) => c.active || c.id === form.collaborator_id);
 
   return (
-    <Modal title={expense ? 'Editar despesa' : 'Nova despesa'} onClose={onClose}>
+    <Modal title={init ? 'Editar despesa' : 'Nova despesa'} onClose={onClose}>
       <div className="space-y-4">
         {error && <div className="text-sm text-red-600 bg-red-50 rounded-lg p-3">{error}</div>}
         <div className="grid sm:grid-cols-2 gap-4">
-          <Field label="Colaborador (quem pagou)">
+          <Field label={inSale ? 'Quem pagou' : 'Colaborador (quem pagou)'}>
             <select className="input" value={form.collaborator_id} onChange={(e) => setForm({ ...form, collaborator_id: e.target.value })}>
-              <option value="">— Selecione —</option>
-              {activeCollabs.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              <option value="">{inSale ? 'LaserTools (empresa)' : '— Selecione —'}</option>
+              {activeCollabs.map((c) => <option key={c.id} value={c.id}>{c.name}{inSale ? ' (a reembolsar)' : ''}</option>)}
             </select>
-            {collabs.length === 0 && <p className="text-xs text-amber-600 mt-1">Cadastre os colaboradores na tela Colaboradores.</p>}
+            {!inSale && collabs.length === 0 && <p className="text-xs text-amber-600 mt-1">Cadastre os colaboradores na tela Colaboradores.</p>}
           </Field>
           <Field label="Data da despesa">
             <input type="date" className="input" value={form.expense_date} onChange={(e) => setForm({ ...form, expense_date: e.target.value })} />
           </Field>
-          <Field label="Categoria">
-            <select className="input" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
-              {EXPENSE_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
-              {!(EXPENSE_CATEGORIES as readonly string[]).includes(form.category) && <option value={form.category}>{form.category}</option>}
-            </select>
+          <Field label="Tipo" hint="escolha ou digite">
+            <input className="input" list="expense-categories" placeholder="Ex.: Deslocamento" value={form.category}
+              onChange={(e) => setForm({ ...form, category: e.target.value })} />
+            <datalist id="expense-categories">
+              {EXPENSE_CATEGORIES.map((c) => <option key={c} value={c} />)}
+            </datalist>
           </Field>
           <Field label="Valor (R$)">
-            <input type="number" step="0.01" min={0} className="input" value={form.amount} onChange={(e) => setForm({ ...form, amount: Number(e.target.value) })} />
+            <input type="number" step="0.01" min={0} className="input" value={form.amount || ''} onChange={(e) => setForm({ ...form, amount: Number(e.target.value) })} />
           </Field>
         </div>
         <Field label="Descrição">
           <input className="input" placeholder="Ex.: viagem a Ituiutaba para entregar a placa" value={form.description}
             onChange={(e) => setForm({ ...form, description: e.target.value })} />
         </Field>
-        {!saleId && (
+        {!inSale && (
           <Field label="Venda relacionada" hint="opcional — a despesa entra no líquido da venda">
             <select className="input" value={form.sale_id} onChange={(e) => setForm({ ...form, sale_id: e.target.value })}>
               <option value="">— Sem venda (despesa geral) —</option>
@@ -143,12 +176,17 @@ export function ExpenseModal({ expense, saleId, onClose, onSaved }: {
               </button>
               <button type="button" className="text-xs text-red-600 hover:underline" onClick={() => setRemoveFile(true)}>remover</button>
             </div>
+          ) : draft?.file && file === draft.file ? (
+            <div className="flex items-center gap-2 text-sm text-slate-600">
+              <Paperclip size={14} /> {file.name}
+              <button type="button" className="text-xs text-red-600 hover:underline" onClick={() => setFile(null)}>remover</button>
+            </div>
           ) : (
             <input type="file" accept="image/*,application/pdf" className="block w-full text-sm"
               onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
           )}
         </Field>
-        <div className="bg-slate-50 rounded-xl p-3 space-y-3">
+        {form.collaborator_id && <div className="bg-slate-50 rounded-xl p-3 space-y-3">
           <label className="flex items-center gap-2 text-sm font-medium text-slate-800 cursor-pointer">
             <input type="checkbox" className="w-4 h-4 rounded" checked={form.reimbursed}
               onChange={(e) => setForm({ ...form, reimbursed: e.target.checked })} />
@@ -166,7 +204,7 @@ export function ExpenseModal({ expense, saleId, onClose, onSaved }: {
               </Field>
             </div>
           )}
-        </div>
+        </div>}
         <div className="flex justify-end gap-2">
           <button className="btn-ghost" onClick={onClose}>Cancelar</button>
           <button className="btn-primary" disabled={saving} onClick={save}>{saving ? 'Salvando...' : 'Salvar'}</button>
@@ -195,7 +233,7 @@ export default function Reimbursements() {
   const load = async () => {
     setLoading(true);
     const [eRes, cRes] = await Promise.all([
-      supabase.from('sale_expenses').select('*, sale:sale_id(code, customer:customer_id(name))').order('expense_date', { ascending: false }),
+      supabase.from('sale_expenses').select('*, sale:sale_id(code, customer:customer_id(name))').not('collaborator_id', 'is', null).order('expense_date', { ascending: false }),
       supabase.from('sellers').select('*').order('name'),
     ]);
     if (eRes.error) setError(eRes.error.message); else { setError(''); setRows((eRes.data as any[]) ?? []); }

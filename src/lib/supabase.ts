@@ -101,7 +101,8 @@ export type Seller = {
 export type SaleExpense = {
   id: string;
   sale_id: string | null;
-  collaborator_id: string;
+  /** Quem pagou do bolso (vai para Reembolsos). Nulo = paga pela empresa. */
+  collaborator_id: string | null;
   expense_date: string;
   category: string;
   description: string | null;
@@ -114,7 +115,7 @@ export type SaleExpense = {
   created_at: string;
 };
 
-export const EXPENSE_CATEGORIES = ['Combustível', 'Pedágio', 'Estacionamento', 'Hospedagem', 'Alimentação', 'Passagem', 'Frete/Correios', 'Uber/Táxi', 'Outros'] as const;
+export const EXPENSE_CATEGORIES = ['Deslocamento', 'Combustível', 'Pedágio', 'Estacionamento', 'Hospedagem', 'Alimentação', 'Passagem', 'Frete/Correios', 'Uber/Táxi', 'Outros'] as const;
 
 export type CustomerGroup = {
   id: string;

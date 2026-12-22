@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useState, useRef } from 'react';
 import { Plus, Pencil, Trash2, Receipt, Search, Paperclip, FileText, X, ExternalLink, ChevronDown, ChevronRight, Layers } from 'lucide-react';
 import { supabase, type Sale, type Customer, type SaleFile, type SaleItem, type Part, type PartUnit, type PartStock, type Seller, type SaleExpense, BRL, formatDate } from '../lib/supabase';
-import { ExpenseModal, openExpenseFile } from './Reimbursements';
+import { ExpenseModal, openExpenseFile, saveExpenseDraft, type ExpenseDraft } from './Reimbursements';
 import CustomerPicker from './CustomerPicker';
 import { Modal, Field, Badge, EmptyState, PageHeader, ConfirmDelete, ConfirmFinancialSync, statusTone, ViewEditFooter } from './ui';
 import { useSessionState } from '../lib/useSessionState';
@@ -39,10 +39,13 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
   const [groupNames, setGroupNames] = useState<Map<string, string>>(new Map());
   const [sellers, setSellers] = useState<Seller[]>([]);
   const [sellerFilter, setSellerFilter] = useState('');
-  // Despesas de colaboradores: soma por venda (lista) e as da venda aberta (form).
+  // Despesas da venda: soma por venda (lista) e as da venda aberta (form).
   const [expBySale, setExpBySale] = useState<Record<string, number>>({});
   const [saleExpenses, setSaleExpenses] = useState<SaleExpense[]>([]);
   const [expenseModal, setExpenseModal] = useState<SaleExpense | null | undefined>(undefined);
+  // Venda nova: as despesas ficam em rascunho e são gravadas junto com a venda.
+  const [expenseDrafts, setExpenseDrafts] = useState<ExpenseDraft[]>([]);
+  const [draftIndex, setDraftIndex] = useState<number | null>(null); // null = fechado; -1 = nova
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Sale | null>(null);
   const [form, setForm] = useState(emptyForm);
@@ -194,6 +197,14 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
     const { data } = await supabase.from('sale_expenses').select('*').eq('sale_id', saleId).order('expense_date');
     setSaleExpenses((data as SaleExpense[]) ?? []);
   };
+  const removeExpense = async (e: SaleExpense) => {
+    if (!confirm(`Excluir a despesa "${e.category}" de ${BRL(e.amount)}?`)) return;
+    const { error: delErr } = await supabase.from('sale_expenses').delete().eq('id', e.id);
+    if (delErr) { setError(delErr.message); return; }
+    if (e.file_path) await supabase.storage.from('sale-files').remove([e.file_path]);
+    if (e.sale_id) loadSaleExpenses(e.sale_id);
+    loadExpenseSums();
+  };
 
   const sellerName = (id: string | null | undefined) => (id ? sellers.find((x) => x.id === id)?.name ?? '' : '');
 
@@ -259,6 +270,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
     setRows([{ part_id: '', condition: 'Novo', part_unit_id: '', quantity: 1, unit_price: 0, serial_number: '' }]);
     setFiles([]);
     setSaleExpenses([]);
+    setExpenseDrafts([]);
     setFileError('');
     setError(''); setOpen(true);
   };
@@ -280,6 +292,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
     });
     const { data: fileData } = await supabase.from('sale_files').select('*').eq('sale_id', s.id).order('created_at');
     setFiles((fileData as SaleFile[]) ?? []);
+    setSaleExpenses([]);
     loadSaleExpenses(s.id);
     setFileError('');
     const { data: si } = await supabase.from('sale_items').select('*').eq('sale_id', s.id);
@@ -420,6 +433,16 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
           if (ie2) { setError(ie2.message); return; }
         }
       }
+      // Despesas lançadas antes de a venda existir. A venda já está gravada
+      // aqui, então uma falha só avisa — salvar de novo criaria outra venda.
+      if (!editing && saleId) {
+        const failed: string[] = [];
+        for (const d of expenseDrafts) {
+          const msg = await saveExpenseDraft(d, saleId);
+          if (msg) failed.push(`${d.category} ${BRL(d.amount)}: ${msg}`);
+        }
+        if (failed.length > 0) alert(`A venda foi salva, mas estas despesas não foram gravadas. Abra a venda e lance de novo:\n\n${failed.join('\n')}`);
+      }
       // The accordion caches each sale's items on first expand, so a
       // just-saved sale must have its cache dropped or it would keep
       // showing the pre-edit list of parts.
@@ -443,7 +466,15 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
 
   const remove = async () => {
     if (!deleteId) return;
-    await supabase.from('sales').delete().eq('id', deleteId);
+    // Despesa paga pela empresa só existe dentro da venda, então sai junto com
+    // ela. A de colaborador continua em Reembolsos.
+    const { data: own } = await supabase.from('sale_expenses').select('id, file_path').eq('sale_id', deleteId).is('collaborator_id', null);
+    const { error: delErr } = await supabase.from('sales').delete().eq('id', deleteId);
+    if (!delErr && own && own.length > 0) {
+      await supabase.from('sale_expenses').delete().in('id', own.map((e: any) => e.id));
+      const paths = own.map((e: any) => e.file_path).filter(Boolean);
+      if (paths.length > 0) await supabase.storage.from('sale-files').remove(paths);
+    }
     setExpandedItems((prev) => {
       const next = { ...prev };
       delete next[deleteId];
@@ -473,13 +504,14 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
     return p ? Number(p.unit_cost) || 0 : 0;
   };
 
+  const shownExpenses = editing ? saleExpenses : expenseDrafts;
   const netCalc = () => {
     const t = computedTotal;
     const fee = Number(form.delivery_fee) || 0;
     const cost = Number(form.delivery_cost) || 0;
     const totalCost = rows.reduce((s, r) => s + (r.part_id ? unitCostOf(r) * r.quantity : 0), 0);
     const ded = t * (Number(form.nf_tax) + Number(form.nf_fee) + Number(form.salesperson_commission) + Number(form.card_fee_percent)) / 100;
-    const expenses = saleExpenses.reduce((s, e) => s + Number(e.amount), 0);
+    const expenses = shownExpenses.reduce((s, e) => s + Number(e.amount), 0);
     return { gross: t + fee, ded, cost, totalCost, expenses, net: t + fee - ded - cost - totalCost - expenses };
   };
 
@@ -811,10 +843,59 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
               <Field label="Taxa entrega (R$)" hint="cliente paga">
                 <input type="number" step="0.01" className={inputCls} value={form.delivery_fee} onChange={(e) => setForm({ ...form, delivery_fee: Number(e.target.value) })} />
               </Field>
-              <Field label="Custo entrega (R$)" hint="nós pagamos">
-                <input type="number" step="0.01" className={inputCls} value={form.delivery_cost} onChange={(e) => setForm({ ...form, delivery_cost: Number(e.target.value) })} />
-              </Field>
+              {/* Só em vendas antigas que já têm valor aqui; hoje o frete pago entra em Despesas da venda. */}
+              {Number(editing?.delivery_cost) > 0 && (
+                <Field label="Custo entrega (R$)" hint="nós pagamos">
+                  <input type="number" step="0.01" className={inputCls} value={form.delivery_cost} onChange={(e) => setForm({ ...form, delivery_cost: Number(e.target.value) })} />
+                </Field>
+              )}
             </div>
+            </fieldset>
+
+            {/* Despesas da venda — fora do fieldset para poder lançar também em modo consulta */}
+            <div className="border-t border-slate-200 pt-4">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-semibold text-slate-600 uppercase tracking-wide">Despesas da venda</span>
+                <button type="button" onClick={() => (editing ? setExpenseModal(null) : setDraftIndex(-1))}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-600 hover:text-sky-700">
+                  <Plus size={14} /> Lançar despesa
+                </button>
+              </div>
+              {shownExpenses.length === 0 ? (
+                <p className="text-xs text-slate-400">Nenhuma despesa lançada (deslocamento, frete, alimentação, hospedagem...).</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {shownExpenses.map((e, i) => {
+                    const saved = editing ? saleExpenses[i] : null;
+                    return (
+                      <div key={saved?.id ?? i} className="flex items-center gap-3 bg-slate-50 rounded-lg px-3 py-2 text-sm">
+                        <span className="text-slate-500 w-20 shrink-0">{formatDate(e.expense_date)}</span>
+                        <span className="text-slate-800 truncate">
+                          <span className="font-medium">{e.category}</span>
+                          {e.description && <span className="text-slate-500"> · {e.description}</span>}
+                        </span>
+                        {saved?.file_path && (
+                          <button type="button" className="text-sky-600 shrink-0" title={saved.file_name ?? 'Comprovante'}
+                            onClick={() => openExpenseFile(saved.file_path!, setFileError)}><Paperclip size={14} /></button>
+                        )}
+                        <span className="ml-auto text-xs text-slate-500 shrink-0">{e.collaborator_id ? sellerName(e.collaborator_id) || '—' : 'Empresa'}</span>
+                        {e.collaborator_id && (e.reimbursed ? <Badge tone="green">Reembolsado</Badge> : <Badge tone="amber">A reembolsar</Badge>)}
+                        <span className="font-semibold shrink-0">{BRL(e.amount)}</span>
+                        <button type="button" className="icon-btn shrink-0" title="Editar"
+                          onClick={() => (saved ? setExpenseModal(saved) : setDraftIndex(i))}><Pencil size={14} /></button>
+                        <button type="button" className="icon-btn hover:text-red-600 shrink-0" title="Excluir"
+                          onClick={() => (saved ? removeExpense(saved) : setExpenseDrafts((p) => p.filter((_, x) => x !== i)))}><Trash2 size={14} /></button>
+                      </div>
+                    );
+                  })}
+                  <div className="text-right text-xs text-slate-500 pt-1">
+                    Total: <strong>{BRL(shownExpenses.reduce((s, e) => s + Number(e.amount), 0))}</strong> — já descontado do Líquido
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <fieldset disabled={viewing} className="space-y-4 min-w-0">
 
             {/* Parcelamento */}
             <div className="border-t border-slate-200 pt-4">
@@ -848,7 +929,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
                   <div><div className="text-xs text-slate-400 font-semibold uppercase">Bruto c/ entrega</div><div className="font-semibold text-slate-900">{BRL(gross)}</div></div>
                   <div><div className="text-xs text-slate-400 font-semibold uppercase">Custo das peças</div><div className="font-semibold text-red-600">- {BRL(totalCost)}</div></div>
                   <div><div className="text-xs text-slate-400 font-semibold uppercase">Deduções</div><div className="font-semibold text-red-600">- {BRL(ded)}</div></div>
-                  <div><div className="text-xs text-slate-400 font-semibold uppercase">Custo entrega</div><div className="font-semibold text-red-600">- {BRL(cost)}</div></div>
+                  {cost > 0 && <div><div className="text-xs text-slate-400 font-semibold uppercase">Custo entrega</div><div className="font-semibold text-red-600">- {BRL(cost)}</div></div>}
                   {expenses > 0 && <div><div className="text-xs text-slate-400 font-semibold uppercase">Despesas</div><div className="font-semibold text-red-600">- {BRL(expenses)}</div></div>}
                   <div><div className="text-xs text-slate-400 font-semibold uppercase">Líquido</div><div className="font-semibold text-emerald-600">{BRL(net)}</div></div>
                 </div>
@@ -910,46 +991,6 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
             <Field label="Observações"><textarea className={inputCls} rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
             </fieldset>
 
-            {/* Despesas de colaboradores ligadas a esta venda */}
-            <div className="border-t border-slate-200 pt-4">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold text-slate-600 uppercase tracking-wide">
-                  Despesas da venda (reembolso a colaboradores)
-                </span>
-                {editing && (
-                  <button type="button" onClick={() => setExpenseModal(null)}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-600 hover:text-sky-700">
-                    <Plus size={14} /> Lançar despesa
-                  </button>
-                )}
-              </div>
-              {!editing ? (
-                <p className="text-xs text-slate-400">Salve a venda primeiro para lançar despesas.</p>
-              ) : saleExpenses.length === 0 ? (
-                <p className="text-xs text-slate-400">Nenhuma despesa lançada (combustível, pedágio, hospedagem...).</p>
-              ) : (
-                <div className="space-y-1.5">
-                  {saleExpenses.map((e) => (
-                    <div key={e.id} className="flex items-center gap-3 bg-slate-50 rounded-lg px-3 py-2 text-sm">
-                      <span className="text-slate-500 w-20 shrink-0">{formatDate(e.expense_date)}</span>
-                      <span className="font-medium text-slate-800 shrink-0">{sellerName(e.collaborator_id) || '—'}</span>
-                      <span className="text-slate-500 truncate">{e.category}{e.description ? ` · ${e.description}` : ''}</span>
-                      {e.file_path && (
-                        <button type="button" className="text-sky-600 shrink-0" title={e.file_name ?? 'Comprovante'}
-                          onClick={() => openExpenseFile(e.file_path!, setFileError)}><Paperclip size={14} /></button>
-                      )}
-                      <span className="ml-auto font-semibold shrink-0">{BRL(e.amount)}</span>
-                      {e.reimbursed ? <Badge tone="green">Reembolsado</Badge> : <Badge tone="amber">Pendente</Badge>}
-                      <button type="button" className="icon-btn shrink-0" title="Editar" onClick={() => setExpenseModal(e)}><Pencil size={14} /></button>
-                    </div>
-                  ))}
-                  <div className="text-right text-xs text-slate-500 pt-1">
-                    Total: <strong>{BRL(saleExpenses.reduce((s, e) => s + Number(e.amount), 0))}</strong> — já descontado do Líquido
-                  </div>
-                </div>
-              )}
-            </div>
-
             {viewing ? (
               editing?.service_order_id ? (
                 <div className="flex justify-end pt-2"><button className="btn-primary" onClick={() => setOpen(false)}>Fechar</button></div>
@@ -993,6 +1034,16 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
         <ExpenseModal expense={expenseModal} saleId={editing.id}
           onClose={() => setExpenseModal(undefined)}
           onSaved={() => { setExpenseModal(undefined); loadSaleExpenses(editing.id); loadExpenseSums(); }} />
+      )}
+
+      {draftIndex !== null && !editing && (
+        <ExpenseModal draft={draftIndex >= 0 ? expenseDrafts[draftIndex] : null}
+          onDraft={(d) => {
+            setExpenseDrafts((prev) => (draftIndex >= 0 ? prev.map((x, i) => (i === draftIndex ? d : x)) : [...prev, d]));
+            setDraftIndex(null);
+          }}
+          onClose={() => setDraftIndex(null)}
+          onSaved={() => setDraftIndex(null)} />
       )}
 
       {deleteId && (
