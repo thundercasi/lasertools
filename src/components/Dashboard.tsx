@@ -22,7 +22,7 @@ export default function Dashboard() {
     const { data } = await supabase
       .from('installments')
       .select('*, customer:customer_id(*)')
-      .eq('reference_type', 'sale')
+      .in('reference_type', ['sale', 'sale_reimbursement'])
       .eq('paid', false)
       .order('due_date', { ascending: true });
     const all = (data as Installment[]) ?? [];
@@ -32,18 +32,24 @@ export default function Dashboard() {
 
   useEffect(() => {
     (async () => {
-      const [p, s, si, ps] = await Promise.all([
+      const [p, s, si, ps, rb] = await Promise.all([
         supabase.from('parts').select('*'),
         supabase.from('sales').select('*'),
         supabase.from('sale_items').select('sale_id, unit_cost, unit_price, quantity'),
         supabase.from('purchase_services').select('sale_id, amount_brl').not('sale_id', 'is', null),
+        supabase.from('installments').select('sale_id, amount').eq('reference_type', 'sale_reimbursement'),
       ]);
       setParts((p.data as Part[]) ?? []);
       setSales((s.data as Sale[]) ?? []);
-      // Serviço de terceiro ligado a uma venda conta como custo dela.
+      // Serviço de terceiro ligado a uma venda conta como custo dela, menos o que o cliente reembolsa.
+      const terceiros = new Map<string, number>();
+      for (const x of (ps.data as any[]) ?? []) terceiros.set(x.sale_id, (terceiros.get(x.sale_id) ?? 0) + Number(x.amount_brl));
+      for (const x of (rb.data as any[]) ?? []) {
+        if (terceiros.has(x.sale_id)) terceiros.set(x.sale_id, Math.max(terceiros.get(x.sale_id)! - Number(x.amount), 0));
+      }
       setSaleItems([
         ...((si.data as any[]) ?? []),
-        ...((ps.data as any[]) ?? []).map((x) => ({ sale_id: x.sale_id, unit_cost: x.amount_brl, unit_price: 0, quantity: 1 })),
+        ...Array.from(terceiros, ([sale_id, unit_cost]) => ({ sale_id, unit_cost, unit_price: 0, quantity: 1 })),
       ]);
       await loadAlerts();
       setLoading(false);
@@ -106,7 +112,7 @@ export default function Dashboard() {
         <div className="text-xs text-slate-500 mt-0.5 flex items-center gap-2">
           <span className={`font-semibold ${tone === 'red' ? 'text-red-600' : 'text-amber-600'}`}>{label}</span>
           {tone === 'red' && <span>Vencimento {formatDate(i.due_date)}</span>}
-          <span>· Parcela {i.installment_number}</span>
+          <span>· {i.reference_type === 'sale_reimbursement' ? `Reembolso: ${i.description ?? ''}` : `Parcela ${i.installment_number}`}</span>
         </div>
       </div>
       <div className="text-sm font-semibold text-slate-900 shrink-0">{BRL(i.amount)}</div>

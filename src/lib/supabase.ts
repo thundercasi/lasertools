@@ -312,7 +312,9 @@ export type Boleto = {
 export type Installment = {
   id: string;
   reference_id: string;
+  /** 'sale_reimbursement' = reembolso cobrado do cliente à parte da venda (sem NF). */
   reference_type: string;
+  description?: string | null;
   sale_id: string | null;
   purchase_id: string | null;
   maintenance_id: string | null;

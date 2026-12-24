@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState, useRef } from 'react';
 import { Plus, Pencil, Trash2, Receipt, Search, Paperclip, FileText, X, ExternalLink, ChevronDown, ChevronRight, Layers } from 'lucide-react';
-import { supabase, type Sale, type Customer, type SaleFile, type SaleItem, type SaleService, type PurchaseService, type Part, type PartUnit, type PartStock, type Seller, type SaleExpense, BRL, formatDate } from '../lib/supabase';
+import { supabase, type Sale, type Customer, type SaleFile, type SaleItem, type SaleService, type PurchaseService, type Part, type PartUnit, type PartStock, type Seller, type SaleExpense, type Installment, BRL, formatDate } from '../lib/supabase';
 import { ExpenseModal, openExpenseFile, saveExpenseDraft, type ExpenseDraft } from './Reimbursements';
 import CustomerPicker from './CustomerPicker';
 import { Modal, Field, Badge, EmptyState, PageHeader, ConfirmDelete, ConfirmFinancialSync, statusTone, ViewEditFooter } from './ui';
@@ -25,6 +25,11 @@ type SaleRow = { part_id: string; condition: string; part_unit_id: string; quant
 // Serviço cobrado do cliente junto com as peças (não mexe no estoque).
 type ServiceRow = { description: string; amount: number };
 const SERVICE_SUGGESTIONS = ['Instalação ndYag', 'Mão de obra de instalação', 'Mão de obra de manutenção', 'Visita técnica', 'Calibração'] as const;
+
+// Reembolso cobrado do cliente à parte (sem NF): vai direto para o Contas a Receber.
+type ReimbDraft = { description: string; amount: number; due_date: string };
+const emptyReimb = (): ReimbDraft => ({ description: '', amount: 0, due_date: new Date().toLocaleDateString('en-CA') });
+const REIMB_SUGGESTIONS = ['Deslocamento', 'Hospedagem', 'Alimentação', 'Pedágio', 'Frete'] as const;
 
 const inputCls = 'input';
 
@@ -80,6 +85,12 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
   const [services, setServices] = useState<ServiceRow[]>([]);
   // Serviços de terceiros pagos em Compras e ligados à venda aberta (só leitura).
   const [thirdParty, setThirdParty] = useState<PurchaseService[]>([]);
+  const [reimbs, setReimbs] = useState<Installment[]>([]); // venda já salva
+  const [reimbDrafts, setReimbDrafts] = useState<ReimbDraft[]>([]); // venda nova
+  const [reimbForm, setReimbForm] = useState<ReimbDraft | null>(null);
+  const [reimbError, setReimbError] = useState('');
+  const [reimbSaving, setReimbSaving] = useState(false);
+  const [reimbBySale, setReimbBySale] = useState<Record<string, number>>({});
   const [expandedLoading, setExpandedLoading] = useState<string | null>(null);
 
   const toggleExpand = async (id: string) => {
@@ -111,6 +122,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
     try {
       supabase.from('sellers').select('*').order('name').then(({ data }) => setSellers((data as Seller[]) ?? []));
       loadExpenseSums();
+      loadReimbSums();
       supabase.from('customer_groups').select('id, name').then(({ data }) =>
         setGroupNames(new Map(((data as { id: string; name: string }[]) ?? []).map((g) => [g.id, g.name]))));
       const [cRes, pRes, piRes, siRes, unitsRes, stockRes, cpRes, psRes] = await Promise.all([
@@ -210,6 +222,55 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
     for (const e of (data as any[]) ?? []) m[e.sale_id] = (m[e.sale_id] ?? 0) + Number(e.amount);
     setExpBySale(m);
   };
+  const loadReimbSums = async () => {
+    const { data } = await supabase.from('installments').select('sale_id, amount').eq('reference_type', 'sale_reimbursement');
+    const m: Record<string, number> = {};
+    for (const r of (data as any[]) ?? []) m[r.sale_id] = (m[r.sale_id] ?? 0) + Number(r.amount);
+    setReimbBySale(m);
+  };
+  const loadReimbs = async (saleId: string) => {
+    const { data, error: e } = await supabase.from('installments').select('*').eq('reference_type', 'sale_reimbursement').eq('sale_id', saleId).order('due_date');
+    if (e) { setReimbError(`Falha ao carregar os reembolsos: ${e.message}`); return; }
+    setReimbs((data as Installment[]) ?? []);
+  };
+  const insertReimb = async (d: ReimbDraft, saleId: string, customerId: string | null): Promise<string | null> => {
+    const { error: e } = await supabase.from('installments').insert({
+      reference_type: 'sale_reimbursement', reference_id: saleId, sale_id: saleId, customer_id: customerId,
+      installment_number: 1, description: d.description.trim(), amount: d.amount, due_date: d.due_date,
+      paid: false, paid_amount: 0, currency: 'BRL',
+    });
+    return e?.message ?? null;
+  };
+  const addReimb = async () => {
+    if (!reimbForm) return;
+    if (!reimbForm.description.trim()) { setReimbError('Descreva o reembolso (ex.: Deslocamento).'); return; }
+    if (!(Number(reimbForm.amount) > 0)) { setReimbError('Informe o valor do reembolso.'); return; }
+    if (!reimbForm.due_date) { setReimbError('Informe o vencimento do reembolso.'); return; }
+    setReimbError('');
+    if (!editing) { setReimbDrafts((p) => [...p, reimbForm]); setReimbForm(null); return; }
+    setReimbSaving(true);
+    const msg = await insertReimb(reimbForm, editing.id, editing.customer_id);
+    setReimbSaving(false);
+    if (msg) { setReimbError(msg); return; }
+    setReimbForm(null);
+    loadReimbs(editing.id); loadReimbSums();
+  };
+  const removeReimb = async (r: Installment) => {
+    setReimbError('');
+    // Confere no banco: a baixa ou o boleto podem ter sido feitos depois de abrir a venda.
+    const [{ data: cur, error: ce }, { data: bol, error: be }] = await Promise.all([
+      supabase.from('installments').select('paid, paid_amount').eq('id', r.id).maybeSingle(),
+      supabase.from('boletos').select('id').eq('installment_id', r.id).in('status', ['Processando', 'Emitido', 'Pago']).limit(1),
+    ]);
+    if (ce || be) { setReimbError((ce ?? be)!.message); return; }
+    if (cur && (cur.paid || Number(cur.paid_amount) > 0)) { setReimbError('Este reembolso já tem recebimento. Estorne no Contas a Receber antes de excluir.'); return; }
+    if (bol && bol.length > 0) { setReimbError('Este reembolso tem boleto ativo. Cancele o boleto no Contas a Receber antes de excluir.'); return; }
+    if (!confirm(`Excluir o reembolso "${r.description}" de ${BRL(r.amount)}?`)) return;
+    const { error: e } = await supabase.from('installments').delete().eq('id', r.id);
+    if (e) { setReimbError(e.message); return; }
+    if (r.sale_id) loadReimbs(r.sale_id);
+    loadReimbSums();
+  };
   const loadSaleExpenses = async (saleId: string) => {
     const { data } = await supabase.from('sale_expenses').select('*').eq('sale_id', saleId).order('expense_date');
     setSaleExpenses((data as SaleExpense[]) ?? []);
@@ -295,6 +356,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
     setFiles([]);
     setSaleExpenses([]);
     setExpenseDrafts([]);
+    setReimbs([]); setReimbDrafts([]); setReimbForm(null); setReimbError('');
     setFileError('');
     setError(''); setOpen(true);
   };
@@ -324,6 +386,8 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
     setFiles((fileData as SaleFile[]) ?? []);
     setSaleExpenses([]);
     loadSaleExpenses(s.id);
+    setReimbs([]); setReimbDrafts([]); setReimbForm(null); setReimbError('');
+    loadReimbs(s.id);
     setFileError('');
     const { data: si } = await supabase.from('sale_items').select('*').eq('sale_id', s.id);
     const itemRows = ((si as SaleItem[]) ?? []).map((r) => ({
@@ -395,6 +459,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
     if (usedServices.some((x) => !x.description.trim())) return 'Descreva o serviço cobrado.';
     if (usedServices.some((x) => !(Number(x.amount) > 0))) return 'Informe o valor de cada serviço.';
     if (!form.customer_id) return 'Selecione um cliente.';
+    if (reimbForm && (reimbForm.description.trim() || Number(reimbForm.amount) > 0)) return 'Há um reembolso do cliente preenchido e não adicionado. Clique em "Adicionar" ou em "Cancelar" nele.';
     if (!form.payment_method) return 'Selecione a forma de pagamento.';
     if (!editing && !form.seller_id) return 'Selecione o vendedor.';
     return null;
@@ -490,7 +555,11 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
           const msg = await saveExpenseDraft(d, saleId);
           if (msg) failed.push(`${d.category} ${BRL(d.amount)}: ${msg}`);
         }
-        if (failed.length > 0) alert(`A venda foi salva, mas estas despesas não foram gravadas. Abra a venda e lance de novo:\n\n${failed.join('\n')}`);
+        for (const d of reimbDrafts) {
+          const msg = await insertReimb(d, saleId, form.customer_id || null);
+          if (msg) failed.push(`Reembolso do cliente ${d.description} ${BRL(d.amount)}: ${msg}`);
+        }
+        if (failed.length > 0) alert(`A venda foi salva, mas estes lançamentos não foram gravados. Abra a venda e lance de novo:\n\n${failed.join('\n')}`);
       }
       // The accordion caches each sale's items on first expand, so a
       // just-saved sale must have its cache dropped or it would keep
@@ -554,6 +623,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
   };
 
   const shownExpenses = editing ? saleExpenses : expenseDrafts;
+  const reimbTotal = (editing ? reimbs : reimbDrafts).reduce((s, r) => s + Number(r.amount), 0);
   const netCalc = () => {
     const t = saleTotal;
     const fee = Number(form.delivery_fee) || 0;
@@ -562,7 +632,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
     const ded = t * (Number(form.nf_tax) + Number(form.nf_fee) + Number(form.salesperson_commission) + Number(form.card_fee_percent)) / 100;
     const expenses = shownExpenses.reduce((s, e) => s + Number(e.amount), 0);
     const thirdPartyCost = thirdParty.reduce((s, x) => s + Number(x.amount_brl), 0);
-    return { gross: t + fee, ded, cost, totalCost, expenses, thirdPartyCost, net: t + fee - ded - cost - totalCost - expenses - thirdPartyCost };
+    return { gross: t + fee, ded, cost, totalCost, expenses, thirdPartyCost, net: t + fee - ded - cost - totalCost - expenses - thirdPartyCost + reimbTotal };
   };
 
   return (
@@ -631,7 +701,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
                   const t = Number(s.total_amount) + Number(s.delivery_fee || 0);
                   const ded = t * (Number(s.nf_tax) + Number(s.nf_fee) + Number(s.salesperson_commission) + Number(s.card_fee_percent)) / 100;
                   const cogs = costBySale[s.id] ?? 0;
-                  const net = t - ded - Number(s.delivery_cost || 0) - cogs - (expBySale[s.id] ?? 0);
+                  const net = t - ded - Number(s.delivery_cost || 0) - cogs - (expBySale[s.id] ?? 0) + (reimbBySale[s.id] ?? 0);
                   return (
                     <Fragment key={s.id}>
                       <tr className="hover:bg-slate-50/50 transition cursor-pointer" onClick={() => openEdit(s, true)}>
@@ -999,6 +1069,61 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
               )}
             </div>
 
+            {/* Reembolsos do cliente — também liberado em modo consulta */}
+            <div className="border-t border-slate-200 pt-4">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-semibold text-slate-600 uppercase tracking-wide">Reembolsos do cliente (fora da venda)</span>
+                {!reimbForm && (
+                  <button type="button" onClick={() => { setReimbError(''); setReimbForm(emptyReimb()); }}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-600 hover:text-sky-700">
+                    <Plus size={14} /> Cobrar reembolso
+                  </button>
+                )}
+              </div>
+              {reimbError && <div className="text-sm text-red-600 bg-red-50 rounded-lg p-3 mb-2">{reimbError}</div>}
+              {(editing ? reimbs : reimbDrafts).length === 0 && !reimbForm && (
+                <p className="text-xs text-slate-400">Deslocamento e outros gastos que o cliente paga separado, sem NF. Vai para o Contas a Receber e não entra no total, nas parcelas nem na comissão.</p>
+              )}
+              <div className="space-y-1.5">
+                {(editing ? reimbs : reimbDrafts).map((r, i) => {
+                  const saved = editing ? reimbs[i] : null;
+                  return (
+                    <div key={saved?.id ?? i} className="flex items-center gap-3 bg-slate-50 rounded-lg px-3 py-2 text-sm">
+                      <span className="font-medium text-slate-800 truncate">{r.description}</span>
+                      <span className="ml-auto text-xs text-slate-500 shrink-0">vence {formatDate(r.due_date)}</span>
+                      {saved && (saved.paid ? <Badge tone="green">Recebido</Badge> : Number(saved.paid_amount || 0) > 0 ? <Badge tone="blue">Parcial</Badge> : <Badge tone="amber">A receber</Badge>)}
+                      <span className="font-semibold shrink-0">{BRL(r.amount)}</span>
+                      <button type="button" className="icon-btn hover:text-red-600 shrink-0" title="Excluir"
+                        onClick={() => (saved ? removeReimb(saved) : setReimbDrafts((p) => p.filter((_, x) => x !== i)))}><Trash2 size={14} /></button>
+                    </div>
+                  );
+                })}
+              </div>
+              {reimbForm && (
+                <div className="bg-slate-50 rounded-xl p-3 mt-2 space-y-3">
+                  <div className="grid sm:grid-cols-3 gap-3">
+                    <Field label="Descrição">
+                      <input className={inputCls} list="reimb-suggestions" placeholder="Ex.: Deslocamento" value={reimbForm.description}
+                        onChange={(e) => setReimbForm({ ...reimbForm, description: e.target.value })} />
+                    </Field>
+                    <Field label="Valor (R$)">
+                      <input type="number" step="0.01" min={0} className={inputCls} value={reimbForm.amount || ''}
+                        onChange={(e) => setReimbForm({ ...reimbForm, amount: Number(e.target.value) })} />
+                    </Field>
+                    <Field label="Vencimento">
+                      <input type="date" className={inputCls} value={reimbForm.due_date}
+                        onChange={(e) => setReimbForm({ ...reimbForm, due_date: e.target.value })} />
+                    </Field>
+                  </div>
+                  <datalist id="reimb-suggestions">{REIMB_SUGGESTIONS.map((d) => <option key={d} value={d} />)}</datalist>
+                  <div className="flex justify-end gap-2">
+                    <button type="button" className="btn-secondary" onClick={() => { setReimbForm(null); setReimbError(''); }}>Cancelar</button>
+                    <button type="button" className="btn-primary" disabled={reimbSaving} onClick={addReimb}>{reimbSaving ? 'Salvando...' : 'Adicionar'}</button>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <fieldset disabled={viewing} className="space-y-4 min-w-0">
 
             {/* Parcelamento */}
@@ -1036,6 +1161,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
                   {cost > 0 && <div><div className="text-xs text-slate-400 font-semibold uppercase">Custo entrega</div><div className="font-semibold text-red-600">- {BRL(cost)}</div></div>}
                   {thirdPartyCost > 0 && <div><div className="text-xs text-slate-400 font-semibold uppercase">Serviço de terceiros</div><div className="font-semibold text-red-600">- {BRL(thirdPartyCost)}</div></div>}
                   {expenses > 0 && <div><div className="text-xs text-slate-400 font-semibold uppercase">Despesas</div><div className="font-semibold text-red-600">- {BRL(expenses)}</div></div>}
+                  {reimbTotal > 0 && <div><div className="text-xs text-slate-400 font-semibold uppercase">Reembolso do cliente</div><div className="font-semibold text-emerald-600">+ {BRL(reimbTotal)}</div></div>}
                   <div><div className="text-xs text-slate-400 font-semibold uppercase">Líquido</div><div className="font-semibold text-emerald-600">{BRL(net)}</div></div>
                 </div>
               ) : null;

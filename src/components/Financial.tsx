@@ -3,6 +3,10 @@ import { Wallet, CheckCircle2, Clock, AlertCircle, Bell, Search, Undo2, Barcode,
 import { supabase, type Installment, type Boleto, BRL, formatDate, functionErrorMessage } from '../lib/supabase';
 import { Modal, Field, Badge, EmptyState, PageHeader } from './ui';
 
+// Reembolso cobrado do cliente à parte da venda (ex.: deslocamento), sem NF.
+const isReimb = (i: Installment) => i.reference_type === 'sale_reimbursement';
+const parcelaLabel = (i: Installment) => (isReimb(i) ? `Reembolso: ${i.description ?? ''}` : `#${i.installment_number}`);
+
 export default function Financial({ onOpenSale }: { onOpenSale?: (saleId: string) => void } = {}) {
   const [items, setItems] = useState<Installment[]>([]);
   const [boletos, setBoletos] = useState<Record<string, Boleto>>({});
@@ -59,10 +63,10 @@ export default function Financial({ onOpenSale }: { onOpenSale?: (saleId: string
     let res = await supabase
       .from('installments')
       .select('*, customer:customer_id(*), sale:sale_id(*)')
-      .eq('reference_type', 'sale')
+      .in('reference_type', ['sale', 'sale_reimbursement'])
       .order('due_date', { ascending: true });
     if (res.error && /relationship.*schema cache/i.test(res.error.message)) {
-      res = await supabase.from('installments').select('*').eq('reference_type', 'sale').order('due_date', { ascending: true });
+      res = await supabase.from('installments').select('*').in('reference_type', ['sale', 'sale_reimbursement']).order('due_date', { ascending: true });
     }
     setItems((res.data as Installment[]) ?? []);
     setLoading(false);
@@ -85,6 +89,7 @@ export default function Financial({ onOpenSale }: { onOpenSale?: (saleId: string
       list = list.filter((i) =>
         (i.customer?.name ?? '').toLowerCase().includes(q) ||
         (i.sale?.code ?? '').toLowerCase().includes(q) ||
+        (isReimb(i) && parcelaLabel(i).toLowerCase().includes(q)) ||
         String(i.installment_number).includes(q)
       );
     }
@@ -130,7 +135,7 @@ export default function Financial({ onOpenSale }: { onOpenSale?: (saleId: string
 
   const estornar = async (i: Installment) => {
     const pago = Number(i.paid_amount || 0);
-    if (!window.confirm(`Estornar a parcela #${i.installment_number}? O valor já baixado (${BRL(pago)}) volta a ficar em aberto.`)) return;
+    if (!window.confirm(`Estornar a parcela ${parcelaLabel(i)}? O valor já baixado (${BRL(pago)}) volta a ficar em aberto.`)) return;
     await supabase.from('installments').update({
       paid: false,
       paid_date: null,
@@ -152,13 +157,13 @@ export default function Financial({ onOpenSale }: { onOpenSale?: (saleId: string
   const [loteError, setLoteError] = useState('');
 
   const saldoOf = (i: Installment) => Math.max(Number(i.amount) - Number(i.paid_amount || 0) - Number(i.fee_amount || 0), 0);
-  const loteParcelas = lote ? items.filter((i) => i.reference_id === lote.ref && !i.paid).sort((a, b) => a.installment_number - b.installment_number) : [];
+  const loteParcelas = lote ? items.filter((i) => i.reference_id === lote.ref && !isReimb(i) && !i.paid).sort((a, b) => a.installment_number - b.installment_number) : [];
   const loteBruto = loteParcelas.filter((i) => loteSel.has(i.id)).reduce((s, i) => s + saldoOf(i), 0);
   const loteTaxa = Math.max(loteBruto - (Number(loteValor) || 0), 0);
   const lotePct = loteBruto > 0 ? (loteTaxa / loteBruto) * 100 : 0;
 
   const openLote = (i: Installment) => {
-    const abertas = items.filter((x) => x.reference_id === i.reference_id && !x.paid);
+    const abertas = items.filter((x) => x.reference_id === i.reference_id && !isReimb(x) && !x.paid);
     setLote({ ref: i.reference_id, customer: i.customer?.name ?? 'cliente' });
     setLoteSel(new Set(abertas.map((x) => x.id)));
     setLoteDate(today);
@@ -300,7 +305,7 @@ export default function Financial({ onOpenSale }: { onOpenSale?: (saleId: string
                             ) : (
                               <div className="font-medium text-slate-800">{i.sale.code}</div>
                             )}
-                            <div className="text-xs text-slate-400">total {BRL(Number(i.sale.total_amount) + Number(i.sale.delivery_fee || 0))}</div>
+                            <div className="text-xs text-slate-400">{isReimb(i) ? 'fora do total' : `total ${BRL(Number(i.sale.total_amount) + Number(i.sale.delivery_fee || 0))}`}</div>
                           </>
                         ) : '—'}
                       </td>
@@ -312,8 +317,11 @@ export default function Financial({ onOpenSale }: { onOpenSale?: (saleId: string
                         </div>
                       </td>
                       <td className="td text-slate-600 whitespace-nowrap">
-                        #{i.installment_number}
-                        {i.sale?.installment_count ? <span className="text-xs text-slate-400"> de {i.sale.installment_count}</span> : null}
+                        {isReimb(i) ? (
+                          <><Badge tone="violet">Reembolso</Badge><div className="text-xs text-slate-500 mt-1">{i.description}</div></>
+                        ) : (
+                          <>#{i.installment_number}{i.sale?.installment_count ? <span className="text-xs text-slate-400"> de {i.sale.installment_count}</span> : null}</>
+                        )}
                       </td>
                       <td className="td">
                         {i.paid ? <Badge tone="green">Pago</Badge> : Number(i.paid_amount || 0) > 0 ? <Badge tone="blue">Parcial</Badge> : overdue ? <Badge tone="red">Atrasado</Badge> : dueToday ? <Badge tone="amber">Vence hoje</Badge> : <Badge tone="blue">Pendente</Badge>}
@@ -366,7 +374,7 @@ export default function Financial({ onOpenSale }: { onOpenSale?: (saleId: string
                               <Undo2 size={13} /> Estornar
                             </button>
                           )}
-                          {!i.paid && (
+                          {!i.paid && !isReimb(i) && (
                             <button
                               onClick={() => openLote(i)}
                               title="Antecipação de cartão: informe o valor que caiu no banco e o sistema calcula a taxa"
@@ -470,7 +478,7 @@ export default function Financial({ onOpenSale }: { onOpenSale?: (saleId: string
               </div>
               <div className="flex justify-between mt-1">
                 <span className="text-slate-500">Parcela</span>
-                <span className="font-medium text-slate-900">#{baixa.installment_number} · {formatDate(baixa.due_date)}</span>
+                <span className="font-medium text-slate-900">{parcelaLabel(baixa)} · {formatDate(baixa.due_date)}</span>
               </div>
               <div className="flex justify-between mt-1">
                 <span className="text-slate-500">Valor total</span>
@@ -508,7 +516,7 @@ export default function Financial({ onOpenSale }: { onOpenSale?: (saleId: string
         <Modal title="Parcela vencida — nova data do boleto" onClose={() => setDueFor(null)}>
           <div className="space-y-4">
             <p className="text-sm text-slate-600">
-              A parcela #{dueFor.installment_number} de <strong>{dueFor.customer?.name ?? 'cliente'}</strong> venceu em {formatDate(dueFor.due_date)}.
+              A parcela {parcelaLabel(dueFor)} de <strong>{dueFor.customer?.name ?? 'cliente'}</strong> venceu em {formatDate(dueFor.due_date)}.
               O banco não aceita boleto com vencimento no passado — escolha a nova data de vencimento do boleto.
               A data da parcela no sistema não muda.
             </p>

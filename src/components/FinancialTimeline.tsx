@@ -112,7 +112,7 @@ export default function FinancialTimeline() {
       const { data } = await supabase
         .from('installments')
         .select('due_date, amount, reference_type, paid, paid_date, paid_amount')
-        .in('reference_type', ['sale', 'purchase', 'maintenance', 'service_order']);
+        .in('reference_type', ['sale', 'sale_reimbursement', 'purchase', 'maintenance', 'service_order']);
       setItems((data as Installment[]) ?? []);
       setLoading(false);
     })();
@@ -144,7 +144,7 @@ export default function FinancialTimeline() {
       const amt = settled ? Number(i.paid_amount) || 0 : Number(i.amount) || 0;
       if (!map.has(key)) map.set(key, { key, label: labelFn(key), receivable: 0, payable: 0, isToday: key === todayKey });
       const b = map.get(key)!;
-      if (i.reference_type === 'sale') {
+      if (i.reference_type === 'sale' || i.reference_type === 'sale_reimbursement') {
         b.receivable += amt;
         if (!i.paid) totalReceivable += amt;
       } else {
