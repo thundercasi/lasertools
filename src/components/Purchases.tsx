@@ -44,6 +44,8 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
   const [parts, setParts] = useState<Part[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [payFilter, setPayFilter] = useState(''); // 'aberto' = Pendente + Parcial
   const [tab, setTab] = useState<'pecas' | 'servicos'>('pecas');
   const [editing, setEditing] = useState<Purchase | null>(null);
   const [form, setForm] = useSessionState('purchase:form', emptyForm);
@@ -212,13 +214,16 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
 
   const searched = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter((p) =>
-      p.code.toLowerCase().includes(q) ||
-      (p.supplier?.name ?? '').toLowerCase().includes(q) ||
-      p.status.toLowerCase().includes(q)
-    );
-  }, [items, query]);
+    return items.filter((p) => {
+      if (statusFilter && p.status !== statusFilter) return false;
+      const pay = p.payment_status ?? 'Pendente';
+      if (payFilter && (payFilter === 'aberto' ? pay === 'Concluída' : pay !== payFilter)) return false;
+      return !q ||
+        p.code.toLowerCase().includes(q) ||
+        (p.supplier?.name ?? '').toLowerCase().includes(q) ||
+        p.status.toLowerCase().includes(q);
+    });
+  }, [items, query, statusFilter, payFilter]);
 
   const computedTotal = useMemo(
     () => rows.reduce((sum, r) => sum + r.quantity * r.unit_cost, 0),
@@ -586,11 +591,23 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
         ))}
       </div>
 
-      <div className="card p-4 mb-4">
-        <div className="relative">
+      <div className="card p-4 mb-4 flex flex-col sm:flex-row sm:items-center gap-3">
+        <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
           <input className="input pl-10" placeholder="Buscar por código, fornecedor ou status..." value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
+        <select className="input sm:w-56" title="Status da compra" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+          <option value="">Compra: todos os status</option>
+          {PURCHASE_STATUS.map((s) => <option key={s} value={s}>Compra: {s}</option>)}
+        </select>
+        <select className="input sm:w-60" title="Status do pagamento" value={payFilter} onChange={(e) => setPayFilter(e.target.value)}>
+          <option value="">Pagamento: todos os status</option>
+          <option value="aberto">Pagamento: Em aberto (pendente + parcial)</option>
+          {PAYMENT_STATUS.map((s) => <option key={s} value={s}>Pagamento: {s}</option>)}
+        </select>
+        {(statusFilter || payFilter) && (
+          <button type="button" className="btn-ghost text-xs px-2 py-1 shrink-0" onClick={() => { setStatusFilter(''); setPayFilter(''); }}><XIcon size={14} /> Limpar</button>
+        )}
       </div>
 
       {loadError && <div className="text-sm text-red-600 bg-red-50 rounded-lg p-3 mb-4">{loadError}</div>}
