@@ -167,6 +167,8 @@ export type Purchase = {
   created_at: string;
   supplier?: Supplier | null;
   purchase_items?: PurchaseItem[];
+  /** Só na lista de Compras: separa compra de peças de serviço de terceiro. */
+  purchase_services?: { description: string; sale: { code: string } | null }[];
   related_sale?: Sale | null;
 };
 

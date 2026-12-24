@@ -83,8 +83,10 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
   const [expandedItems, setExpandedItems] = useState<Record<string, SaleItem[]>>({});
   const [expandedServices, setExpandedServices] = useState<Record<string, SaleService[]>>({});
   const [services, setServices] = useState<ServiceRow[]>([]);
-  // Serviços de terceiros pagos em Compras e ligados à venda aberta (só leitura).
+  // Serviços de terceiros pagos em Compras e ligados à venda aberta (na venda nova, os escolhidos).
   const [thirdParty, setThirdParty] = useState<PurchaseService[]>([]);
+  const [freeServices, setFreeServices] = useState<PurchaseService[]>([]); // ainda sem venda
+  const [linkError, setLinkError] = useState('');
   const [reimbs, setReimbs] = useState<Installment[]>([]); // venda já salva
   const [reimbDrafts, setReimbDrafts] = useState<ReimbDraft[]>([]); // venda nova
   const [reimbForm, setReimbForm] = useState<ReimbDraft | null>(null);
@@ -222,6 +224,40 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
     for (const e of (data as any[]) ?? []) m[e.sale_id] = (m[e.sale_id] ?? 0) + Number(e.amount);
     setExpBySale(m);
   };
+  const SERVICE_SELECT = '*, purchase:purchase_id(code, supplier:supplier_id(name))';
+  const loadFreeServices = async () => {
+    const { data, error: e } = await supabase.from('purchase_services').select(SERVICE_SELECT).is('sale_id', null).order('created_at', { ascending: false });
+    if (e) { setLinkError(`Falha ao carregar os serviços de Compras: ${e.message}`); return; }
+    setFreeServices((data as any[]) ?? []);
+  };
+  // Só vincula se o serviço continua livre: outra pessoa pode ter usado antes.
+  const linkToSale = async (serviceId: string, saleId: string): Promise<string | null> => {
+    const { data, error: e } = await supabase.from('purchase_services').update({ sale_id: saleId }).eq('id', serviceId).is('sale_id', null).select('id');
+    if (e) return e.message;
+    return data && data.length > 0 ? null : 'este serviço já foi vinculado a outra venda ou a compra foi alterada';
+  };
+  const linkService = async (id: string) => {
+    const x = freeServices.find((f) => f.id === id);
+    if (!x) return;
+    setLinkError('');
+    if (editing) {
+      const msg = await linkToSale(id, editing.id);
+      if (msg) { setLinkError(`Não foi possível vincular: ${msg}.`); loadFreeServices(); return; }
+      load();
+    }
+    setThirdParty((p) => [...p, x]);
+    setFreeServices((p) => p.filter((f) => f.id !== id));
+  };
+  const unlinkService = async (x: PurchaseService) => {
+    setLinkError('');
+    if (editing) {
+      const { error: e } = await supabase.from('purchase_services').update({ sale_id: null }).eq('id', x.id).eq('sale_id', editing.id);
+      if (e) { setLinkError(e.message); return; }
+      load();
+    }
+    setThirdParty((p) => p.filter((f) => f.id !== x.id));
+    setFreeServices((p) => [x, ...p]);
+  };
   const loadReimbSums = async () => {
     const { data } = await supabase.from('installments').select('sale_id, amount').eq('reference_type', 'sale_reimbursement');
     const m: Record<string, number> = {};
@@ -353,6 +389,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
     setRows([{ part_id: '', condition: 'Novo', part_unit_id: '', quantity: 1, unit_price: 0, serial_number: '' }]);
     setServices([]);
     setThirdParty([]);
+    setLinkError(''); loadFreeServices();
     setFiles([]);
     setSaleExpenses([]);
     setExpenseDrafts([]);
@@ -368,6 +405,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
     setServices(((sv as SaleService[]) ?? []).map((x) => ({ description: x.description, amount: Number(x.amount) })));
     const { data: tp } = await supabase.from('purchase_services').select('*, purchase:purchase_id(code, supplier:supplier_id(name))').eq('sale_id', s.id);
     setThirdParty((tp as any[]) ?? []);
+    setLinkError(''); loadFreeServices();
     setEditing(s);
     // Venda gerada por OS não tem itens de estoque: só consulta por aqui.
     setViewing(view || !!s.service_order_id);
@@ -554,6 +592,10 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
         for (const d of expenseDrafts) {
           const msg = await saveExpenseDraft(d, saleId);
           if (msg) failed.push(`${d.category} ${BRL(d.amount)}: ${msg}`);
+        }
+        for (const x of thirdParty) {
+          const msg = await linkToSale(x.id, saleId);
+          if (msg) failed.push(`Serviço de terceiro ${x.description} (${x.purchase?.code ?? ''}): ${msg}`);
         }
         for (const d of reimbDrafts) {
           const msg = await insertReimb(d, saleId, form.customer_id || null);
@@ -1001,18 +1043,6 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
               )}
             </div>
 
-            {thirdParty.length > 0 && (
-              <div className="bg-slate-50 rounded-xl p-3 text-sm space-y-1">
-                <div className="text-xs text-slate-500 font-semibold">Pago a terceiros (lançado em Compras, já descontado do Líquido)</div>
-                {thirdParty.map((x) => (
-                  <div key={x.id} className="flex justify-between gap-4">
-                    <span className="text-slate-700">{x.description} <span className="text-slate-400">· {x.purchase?.code} · {x.purchase?.supplier?.name ?? '—'}</span></span>
-                    <span className="font-semibold text-slate-800">{BRL(Number(x.amount_brl))}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-
             <div className="grid sm:grid-cols-2 gap-4">
               <Field label="Taxa entrega (R$)" hint="cliente paga">
                 <input type="number" step="0.01" className={inputCls} value={form.delivery_fee} onChange={(e) => setForm({ ...form, delivery_fee: Number(e.target.value) })} />
@@ -1025,6 +1055,32 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
               )}
             </div>
             </fieldset>
+
+            {/* Serviços de terceiros já lançados em Compras — também liberado em modo consulta */}
+            <div className="border-t border-slate-200 pt-4">
+              <span className="text-xs font-semibold text-slate-600 uppercase tracking-wide">Serviços de terceiros (pagos por nós)</span>
+              {linkError && <div className="text-sm text-red-600 bg-red-50 rounded-lg p-3 mt-2">{linkError}</div>}
+              <div className="space-y-1.5 mt-2">
+                {thirdParty.map((x) => (
+                  <div key={x.id} className="flex items-center gap-3 bg-slate-50 rounded-lg px-3 py-2 text-sm">
+                    <span className="text-slate-800 truncate"><span className="font-medium">{x.description}</span><span className="text-slate-500"> · {x.purchase?.code} · {x.purchase?.supplier?.name ?? '—'}</span></span>
+                    <span className="ml-auto font-semibold shrink-0">{BRL(Number(x.amount_brl))}</span>
+                    <button type="button" className="icon-btn hover:text-red-600 shrink-0" title="Desvincular desta venda (a compra continua)" onClick={() => unlinkService(x)}><X size={14} /></button>
+                  </div>
+                ))}
+                {freeServices.length > 0 ? (
+                  <select className={inputCls} value="" onChange={(e) => linkService(e.target.value)}>
+                    <option value="">Vincular serviço lançado em Compras...</option>
+                    {freeServices.map((x) => (
+                      <option key={x.id} value={x.id}>{x.purchase?.code} — {x.purchase?.supplier?.name ?? '—'} — {x.description} — {BRL(Number(x.amount_brl))}</option>
+                    ))}
+                  </select>
+                ) : thirdParty.length === 0 && (
+                  <p className="text-xs text-slate-400">Nenhum serviço de Compras aguardando venda. Lance em Compras e ele aparece aqui para vincular.</p>
+                )}
+                {thirdParty.length > 0 && <div className="text-right text-xs text-slate-500">Já descontado do Líquido</div>}
+              </div>
+            </div>
 
             {/* Despesas da venda — fora do fieldset para poder lançar também em modo consulta */}
             <div className="border-t border-slate-200 pt-4">

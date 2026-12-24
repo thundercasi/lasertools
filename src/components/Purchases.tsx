@@ -44,6 +44,7 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
   const [parts, setParts] = useState<Part[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
+  const [tab, setTab] = useState<'pecas' | 'servicos'>('pecas');
   const [editing, setEditing] = useState<Purchase | null>(null);
   const [form, setForm] = useSessionState('purchase:form', emptyForm);
 
@@ -159,7 +160,7 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
 
       // Try the nested relation first; fall back to a flat query if the
       // PostgREST schema cache hasn't picked up the foreign key yet.
-      let pRes = await supabase.from('purchases').select('*, supplier(*), related_sale:related_sale_id(code, customer:customer_id(name))').order('purchase_date', { ascending: false });
+      let pRes = await supabase.from('purchases').select('*, supplier(*), related_sale:related_sale_id(code, customer:customer_id(name)), purchase_items(id), purchase_services(description, sale:sale_id(code))').order('purchase_date', { ascending: false });
       if (pRes.error && /relationship.*schema cache/i.test(pRes.error.message)) {
         pRes = await supabase.from('purchases').select('*').order('purchase_date', { ascending: false });
       }
@@ -209,7 +210,7 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
     }
   }, [items, open, editing]);
 
-  const filtered = useMemo(() => {
+  const searched = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return items;
     return items.filter((p) =>
@@ -240,6 +241,12 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
     setFiles([]); setFileError('');
     setError(''); setOpen(true);
   };
+
+  // Compra só de serviço (ex.: instalação de terceiro) fica numa aba própria, fora das compras de peças.
+  const isServiceOnly = (p: Purchase) => (p.purchase_services?.length ?? 0) > 0 && (p.purchase_items?.length ?? 0) === 0;
+  const servicePurchases = searched.filter(isServiceOnly);
+  const partPurchases = searched.filter((p) => !isServiceOnly(p));
+  const filtered = tab === 'servicos' ? servicePurchases : partPurchases;
 
   const closeForm = () => {
     setOpen(false);
@@ -529,6 +536,8 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
         });
       }
 
+      // Mostra a aba onde a compra salva aparece.
+      setTab(validRows.length === 0 ? 'servicos' : 'pecas');
       closeForm();
     } catch (err: any) {
       console.error('Falha ao salvar a compra:', err);
@@ -567,6 +576,15 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
         subtitle={`${items.length} compras registradas`}
         action={<button className="btn-primary" onClick={openNew}><Plus size={16} /> Nova compra</button>}
       />
+
+      <div className="flex gap-2 mb-4">
+        {([['pecas', 'Peças', partPurchases.length], ['servicos', 'Serviços de terceiros', servicePurchases.length]] as const).map(([id, label, count]) => (
+          <button key={id} type="button" onClick={() => setTab(id)}
+            className={`px-3.5 py-2 rounded-xl text-sm font-medium transition ${tab === id ? 'bg-slate-900 text-white' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'}`}>
+            {label} <span className={tab === id ? 'text-slate-300' : 'text-slate-400'}>({count})</span>
+          </button>
+        ))}
+      </div>
 
       <div className="card p-4 mb-4">
         <div className="relative">
@@ -611,6 +629,11 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
                           {p.is_import && <Plane size={14} className="text-sky-500" />}
                           <span className="font-medium text-slate-900">{p.supplier?.name ?? '—'}</span>
                         </div>
+                        {(p.purchase_services ?? []).map((x, i) => (
+                          <div key={i} className="text-xs text-slate-500 mt-0.5">
+                            {x.description} · {x.sale ? `venda ${x.sale.code}` : <span className="text-amber-600">sem venda vinculada</span>}
+                          </div>
+                        ))}
                       </td>
                       <td className="td text-slate-500">{formatDate(p.purchase_date)}</td>
                       <td className="td text-slate-600">{p.payment_method}</td>
