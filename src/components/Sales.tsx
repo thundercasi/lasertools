@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState, useRef } from 'react';
 import { Plus, Pencil, Trash2, Receipt, Search, Paperclip, FileText, X, ExternalLink, ChevronDown, ChevronRight, Layers } from 'lucide-react';
-import { supabase, type Sale, type Customer, type SaleFile, type SaleItem, type Part, type PartUnit, type PartStock, type Seller, type SaleExpense, BRL, formatDate } from '../lib/supabase';
+import { supabase, type Sale, type Customer, type SaleFile, type SaleItem, type SaleService, type PurchaseService, type Part, type PartUnit, type PartStock, type Seller, type SaleExpense, BRL, formatDate } from '../lib/supabase';
 import { ExpenseModal, openExpenseFile, saveExpenseDraft, type ExpenseDraft } from './Reimbursements';
 import CustomerPicker from './CustomerPicker';
 import { Modal, Field, Badge, EmptyState, PageHeader, ConfirmDelete, ConfirmFinancialSync, statusTone, ViewEditFooter } from './ui';
@@ -21,6 +21,10 @@ const emptyForm = {
 };
 
 type SaleRow = { part_id: string; condition: string; part_unit_id: string; quantity: number; unit_price: number; serial_number: string };
+
+// Serviço cobrado do cliente junto com as peças (não mexe no estoque).
+type ServiceRow = { description: string; amount: number };
+const SERVICE_SUGGESTIONS = ['Instalação ndYag', 'Mão de obra de instalação', 'Mão de obra de manutenção', 'Visita técnica', 'Calibração'] as const;
 
 const inputCls = 'input';
 
@@ -72,6 +76,10 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [expandedItems, setExpandedItems] = useState<Record<string, SaleItem[]>>({});
+  const [expandedServices, setExpandedServices] = useState<Record<string, SaleService[]>>({});
+  const [services, setServices] = useState<ServiceRow[]>([]);
+  // Serviços de terceiros pagos em Compras e ligados à venda aberta (só leitura).
+  const [thirdParty, setThirdParty] = useState<PurchaseService[]>([]);
   const [expandedLoading, setExpandedLoading] = useState<string | null>(null);
 
   const toggleExpand = async (id: string) => {
@@ -79,7 +87,11 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
     setExpandedId(id);
     if (!expandedItems[id]) {
       setExpandedLoading(id);
-      const { data } = await supabase.from('sale_items').select('*, part:part_id(*)').eq('sale_id', id);
+      const [{ data }, { data: sv }] = await Promise.all([
+        supabase.from('sale_items').select('*, part:part_id(*)').eq('sale_id', id),
+        supabase.from('sale_services').select('*').eq('sale_id', id).order('position'),
+      ]);
+      setExpandedServices((prev) => ({ ...prev, [id]: (sv as SaleService[]) ?? [] }));
       setExpandedItems((prev) => ({ ...prev, [id]: (data as any) ?? [] }));
       setExpandedLoading(null);
     }
@@ -101,7 +113,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
       loadExpenseSums();
       supabase.from('customer_groups').select('id, name').then(({ data }) =>
         setGroupNames(new Map(((data as { id: string; name: string }[]) ?? []).map((g) => [g.id, g.name]))));
-      const [cRes, pRes, piRes, siRes, unitsRes, stockRes, cpRes] = await Promise.all([
+      const [cRes, pRes, piRes, siRes, unitsRes, stockRes, cpRes, psRes] = await Promise.all([
         supabase.from('customers').select('*').order('name'),
         supabase.from('parts').select('*').order('name'),
         supabase.from('purchase_items').select('part_id, serial_number').not('serial_number', 'is', null).neq('serial_number', ''),
@@ -109,6 +121,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
         supabase.from('part_units').select('*').order('code'),
         supabase.from('part_stock').select('*'),
         supabase.from('part_condition_prices').select('part_id, condition, unit_price, unit_cost'),
+        supabase.from('purchase_services').select('sale_id, amount_brl').not('sale_id', 'is', null),
       ]);
       const refMap = new Map<string, { price: number; cost: number }>();
       for (const r of (cpRes.data as any[]) ?? []) {
@@ -128,6 +141,10 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
       const costMap: Record<string, number> = {};
       for (const si of (siRes.data as any[]) ?? []) {
         costMap[si.sale_id] = (costMap[si.sale_id] ?? 0) + Number(si.unit_cost) * Number(si.quantity);
+      }
+      // Serviço de terceiro (Compras) ligado à venda também é custo dela.
+      for (const ps of (psRes.data as any[]) ?? []) {
+        costMap[ps.sale_id] = (costMap[ps.sale_id] ?? 0) + Number(ps.amount_brl);
       }
       setCostBySale(costMap);
 
@@ -244,6 +261,11 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
     [rows]
   );
 
+  const servicesTotal = services.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+  const saleTotal = computedTotal + servicesTotal;
+  const updateService = (i: number, patch: Partial<ServiceRow>) =>
+    setServices((prev) => prev.map((x, idx) => (idx === i ? { ...x, ...patch } : x)));
+
   const updateRow = (i: number, patch: Partial<SaleRow>) =>
     setRows((prev) => prev.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
   const addRow = () => setRows((prev) => [...prev, { part_id: '', condition: 'Novo', part_unit_id: '', quantity: 1, unit_price: 0, serial_number: '' }]);
@@ -268,6 +290,8 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
     const lastCardFee = Number(lastSale?.card_fee_percent) || 0;
     setForm({ ...emptyForm, sale_date: today, first_installment_date: today, card_fee_percent: lastCardFee });
     setRows([{ part_id: '', condition: 'Novo', part_unit_id: '', quantity: 1, unit_price: 0, serial_number: '' }]);
+    setServices([]);
+    setThirdParty([]);
     setFiles([]);
     setSaleExpenses([]);
     setExpenseDrafts([]);
@@ -276,6 +300,12 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
   };
 
   const openEdit = async (s: Sale, view = false) => {
+    // Sem os serviços carregados, salvar a venda perderia o valor deles.
+    const { data: sv, error: svErr } = await supabase.from('sale_services').select('*').eq('sale_id', s.id).order('position');
+    if (svErr) { setError(`Não foi possível abrir a venda: ${svErr.message}`); return; }
+    setServices(((sv as SaleService[]) ?? []).map((x) => ({ description: x.description, amount: Number(x.amount) })));
+    const { data: tp } = await supabase.from('purchase_services').select('*, purchase:purchase_id(code, supplier:supplier_id(name))').eq('sale_id', s.id);
+    setThirdParty((tp as any[]) ?? []);
     setEditing(s);
     // Venda gerada por OS não tem itens de estoque: só consulta por aqui.
     setViewing(view || !!s.service_order_id);
@@ -360,7 +390,10 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
   // "hanging" with no visible error).
   const validateForm = (): string | null => {
     const validRows = rows.filter((r) => r.part_id);
-    if (validRows.length === 0) return 'Adicione ao menos uma peça à venda.';
+    const usedServices = services.filter((x) => x.description.trim() || Number(x.amount) > 0);
+    if (validRows.length === 0 && usedServices.length === 0) return 'Adicione ao menos uma peça ou um serviço à venda.';
+    if (usedServices.some((x) => !x.description.trim())) return 'Descreva o serviço cobrado.';
+    if (usedServices.some((x) => !(Number(x.amount) > 0))) return 'Informe o valor de cada serviço.';
     if (!form.customer_id) return 'Selecione um cliente.';
     if (!form.payment_method) return 'Selecione a forma de pagamento.';
     if (!editing && !form.seller_id) return 'Selecione o vendedor.';
@@ -375,7 +408,9 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
     setConfirmSync(false);
     setSaving(true);
     try {
-      const total = validRows.reduce((s, r) => s + r.quantity * r.unit_price, 0);
+      const validServices = services.filter((x) => x.description.trim() && Number(x.amount) > 0);
+      const total = validRows.reduce((s, r) => s + r.quantity * r.unit_price, 0)
+        + validServices.reduce((s, x) => s + Number(x.amount), 0);
       const payload = {
         customer_id: form.customer_id || null,
         seller_id: form.seller_id || null,
@@ -431,6 +466,20 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
             serial_number: r.serial_number || null,
           });
           if (ie2) { setError(ie2.message); return; }
+        }
+      }
+      // Serviços: grava os atuais e só depois apaga os anteriores.
+      if (saleId) {
+        const { data: old, error: oldErr } = await supabase.from('sale_services').select('id').eq('sale_id', saleId);
+        if (oldErr) { setError(oldErr.message); return; }
+        if (validServices.length > 0) {
+          const { error: svErr } = await supabase.from('sale_services').insert(
+            validServices.map((x, position) => ({ sale_id: saleId, position, description: x.description.trim(), amount: Number(x.amount) })));
+          if (svErr) { setError(`Falha ao gravar os serviços: ${svErr.message}`); return; }
+        }
+        if (old && old.length > 0) {
+          const { error: rmErr } = await supabase.from('sale_services').delete().in('id', old.map((x: any) => x.id));
+          if (rmErr) { setError(`Falha ao atualizar os serviços: ${rmErr.message}`); return; }
         }
       }
       // Despesas lançadas antes de a venda existir. A venda já está gravada
@@ -506,13 +555,14 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
 
   const shownExpenses = editing ? saleExpenses : expenseDrafts;
   const netCalc = () => {
-    const t = computedTotal;
+    const t = saleTotal;
     const fee = Number(form.delivery_fee) || 0;
     const cost = Number(form.delivery_cost) || 0;
     const totalCost = rows.reduce((s, r) => s + (r.part_id ? unitCostOf(r) * r.quantity : 0), 0);
     const ded = t * (Number(form.nf_tax) + Number(form.nf_fee) + Number(form.salesperson_commission) + Number(form.card_fee_percent)) / 100;
     const expenses = shownExpenses.reduce((s, e) => s + Number(e.amount), 0);
-    return { gross: t + fee, ded, cost, totalCost, expenses, net: t + fee - ded - cost - totalCost - expenses };
+    const thirdPartyCost = thirdParty.reduce((s, x) => s + Number(x.amount_brl), 0);
+    return { gross: t + fee, ded, cost, totalCost, expenses, thirdPartyCost, net: t + fee - ded - cost - totalCost - expenses - thirdPartyCost };
   };
 
   return (
@@ -620,14 +670,14 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
                           <td></td>
                           <td colSpan={11} className="px-5 py-3">
                             {expandedLoading === s.id ? (
-                              <div className="text-xs text-slate-400 py-2">Carregando peças...</div>
-                            ) : (expandedItems[s.id]?.length ?? 0) === 0 ? (
-                              <div className="text-xs text-slate-400 py-2">Nenhuma peça associada a esta venda.</div>
+                              <div className="text-xs text-slate-400 py-2">Carregando itens...</div>
+                            ) : (expandedItems[s.id]?.length ?? 0) + (expandedServices[s.id]?.length ?? 0) === 0 ? (
+                              <div className="text-xs text-slate-400 py-2">Nenhuma peça ou serviço nesta venda.</div>
                             ) : (
                               <table className="w-full text-sm">
                                 <thead>
                                   <tr className="text-slate-400">
-                                    <th className="text-left font-medium py-1.5">Peça</th>
+                                    <th className="text-left font-medium py-1.5">Peça / serviço</th>
                                     <th className="text-left font-medium py-1.5">Marca</th>
                                     <th className="text-left font-medium py-1.5">Estado</th>
                                     <th className="text-right font-medium py-1.5">Qtd</th>
@@ -637,7 +687,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-200/70">
-                                  {expandedItems[s.id].map((it) => (
+                                  {(expandedItems[s.id] ?? []).map((it) => (
                                     <tr key={it.id}>
                                       <td className="py-1.5 font-medium text-slate-800">{it.part?.name ?? '—'}</td>
                                       <td className="py-1.5 text-slate-500">{it.part?.brand || '—'}</td>
@@ -650,6 +700,17 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
                                       <td className="py-1.5 text-right text-slate-600">{BRL(Number(it.unit_price))}</td>
                                       <td className="py-1.5 text-right font-medium text-slate-800">{BRL(Number(it.unit_price) * Number(it.quantity))}</td>
                                       <td className="py-1.5 text-slate-500">{it.serial_number || '—'}</td>
+                                    </tr>
+                                  ))}
+                                  {(expandedServices[s.id] ?? []).map((sv) => (
+                                    <tr key={sv.id}>
+                                      <td className="py-1.5 font-medium text-slate-800">{sv.description}</td>
+                                      <td className="py-1.5 text-slate-500">—</td>
+                                      <td className="py-1.5"><Badge tone="violet">Serviço</Badge></td>
+                                      <td className="py-1.5 text-right text-slate-600">1</td>
+                                      <td className="py-1.5 text-right text-slate-600">{BRL(Number(sv.amount))}</td>
+                                      <td className="py-1.5 text-right font-medium text-slate-800">{BRL(Number(sv.amount))}</td>
+                                      <td className="py-1.5 text-slate-500">—</td>
                                     </tr>
                                   ))}
                                 </tbody>
@@ -827,7 +888,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
                       <div className="font-semibold text-slate-700">{BRL(totalCost)}</div>
                     </div>
                     <div className="bg-slate-50 rounded-xl px-4 py-2.5 text-sm">
-                      <div className="text-xs text-slate-400 font-semibold uppercase">Receita total</div>
+                      <div className="text-xs text-slate-400 font-semibold uppercase">Receita das peças</div>
                       <div className="font-semibold text-slate-900">{BRL(revenue)}</div>
                     </div>
                     <div className="bg-emerald-50 rounded-xl px-4 py-2.5 text-sm">
@@ -838,6 +899,49 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
                 );
               })()}
             </div>
+
+            {/* Serviços cobrados */}
+            <div className="border-t border-slate-200 pt-4">
+              <div className="flex items-center justify-between mb-2">
+                <span className="label mb-0">Serviços cobrados</span>
+                <button type="button" className="btn-ghost text-xs px-2 py-1"
+                  onClick={() => setServices((p) => [...p, { description: '', amount: 0 }])}><Plus size={14} /> Adicionar serviço</button>
+              </div>
+              {services.length === 0 ? (
+                <p className="text-xs text-slate-400">Mão de obra cobrada do cliente, como a instalação do ndYag. Não mexe no estoque.</p>
+              ) : (
+                <div className="space-y-2">
+                  {services.map((x, i) => (
+                    <div key={i} className="grid grid-cols-12 gap-2 items-center">
+                      <input className={`${inputCls} col-span-8`} list="service-suggestions" placeholder="Ex.: Instalação ndYag"
+                        value={x.description} onChange={(e) => updateService(i, { description: e.target.value })} />
+                      <input type="number" step="0.01" min={0} className={`${inputCls} col-span-3 text-right`} placeholder="Valor (R$)"
+                        value={x.amount || ''} onChange={(e) => updateService(i, { amount: Number(e.target.value) })} />
+                      <button type="button" className="col-span-1 icon-btn hover:text-red-600 justify-self-center" title="Remover"
+                        onClick={() => setServices((p) => p.filter((_, idx) => idx !== i))}><X size={16} /></button>
+                    </div>
+                  ))}
+                  <datalist id="service-suggestions">
+                    {SERVICE_SUGGESTIONS.map((d) => <option key={d} value={d} />)}
+                  </datalist>
+                  <div className="text-right text-xs text-slate-500">
+                    Peças {BRL(computedTotal)} + serviços {BRL(servicesTotal)} = <strong>{BRL(saleTotal)}</strong>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {thirdParty.length > 0 && (
+              <div className="bg-slate-50 rounded-xl p-3 text-sm space-y-1">
+                <div className="text-xs text-slate-500 font-semibold">Pago a terceiros (lançado em Compras, já descontado do Líquido)</div>
+                {thirdParty.map((x) => (
+                  <div key={x.id} className="flex justify-between gap-4">
+                    <span className="text-slate-700">{x.description} <span className="text-slate-400">· {x.purchase?.code} · {x.purchase?.supplier?.name ?? '—'}</span></span>
+                    <span className="font-semibold text-slate-800">{BRL(Number(x.amount_brl))}</span>
+                  </div>
+                ))}
+              </div>
+            )}
 
             <div className="grid sm:grid-cols-2 gap-4">
               <Field label="Taxa entrega (R$)" hint="cliente paga">
@@ -923,13 +1027,14 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
               </Field>
             </div>
             {(() => {
-              const { gross, ded, cost, totalCost, expenses, net } = netCalc();
-              return computedTotal > 0 ? (
+              const { gross, ded, cost, totalCost, expenses, thirdPartyCost, net } = netCalc();
+              return saleTotal > 0 ? (
                 <div className="bg-slate-50 rounded-xl p-4 grid grid-cols-2 sm:grid-cols-5 gap-3 text-sm">
                   <div><div className="text-xs text-slate-400 font-semibold uppercase">Bruto c/ entrega</div><div className="font-semibold text-slate-900">{BRL(gross)}</div></div>
                   <div><div className="text-xs text-slate-400 font-semibold uppercase">Custo das peças</div><div className="font-semibold text-red-600">- {BRL(totalCost)}</div></div>
                   <div><div className="text-xs text-slate-400 font-semibold uppercase">Deduções</div><div className="font-semibold text-red-600">- {BRL(ded)}</div></div>
                   {cost > 0 && <div><div className="text-xs text-slate-400 font-semibold uppercase">Custo entrega</div><div className="font-semibold text-red-600">- {BRL(cost)}</div></div>}
+                  {thirdPartyCost > 0 && <div><div className="text-xs text-slate-400 font-semibold uppercase">Serviço de terceiros</div><div className="font-semibold text-red-600">- {BRL(thirdPartyCost)}</div></div>}
                   {expenses > 0 && <div><div className="text-xs text-slate-400 font-semibold uppercase">Despesas</div><div className="font-semibold text-red-600">- {BRL(expenses)}</div></div>}
                   <div><div className="text-xs text-slate-400 font-semibold uppercase">Líquido</div><div className="font-semibold text-emerald-600">{BRL(net)}</div></div>
                 </div>

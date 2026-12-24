@@ -184,6 +184,30 @@ export type SaleItem = {
   part?: Part | null;
 };
 
+/** Serviço cobrado na venda (mão de obra). O valor já está em sales.total_amount. */
+export type SaleService = {
+  id: string;
+  sale_id: string;
+  position: number;
+  description: string;
+  amount: number;
+  created_at: string;
+};
+
+/** Serviço de terceiro contratado numa compra. O valor já está em purchases.total_amount. */
+export type PurchaseService = {
+  id: string;
+  purchase_id: string;
+  /** Venda em que o serviço foi usado: o custo desconta do líquido dela. */
+  sale_id: string | null;
+  position: number;
+  description: string;
+  amount: number;
+  amount_brl: number;
+  created_at: string;
+  purchase?: { code: string; supplier: { name: string } | null } | null;
+};
+
 export type SaleFile = {
   id: string;
   sale_id: string;

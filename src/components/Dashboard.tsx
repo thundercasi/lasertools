@@ -32,14 +32,19 @@ export default function Dashboard() {
 
   useEffect(() => {
     (async () => {
-      const [p, s, si] = await Promise.all([
+      const [p, s, si, ps] = await Promise.all([
         supabase.from('parts').select('*'),
         supabase.from('sales').select('*'),
         supabase.from('sale_items').select('sale_id, unit_cost, unit_price, quantity'),
+        supabase.from('purchase_services').select('sale_id, amount_brl').not('sale_id', 'is', null),
       ]);
       setParts((p.data as Part[]) ?? []);
       setSales((s.data as Sale[]) ?? []);
-      setSaleItems((si.data as any[]) ?? []);
+      // Serviço de terceiro ligado a uma venda conta como custo dela.
+      setSaleItems([
+        ...((si.data as any[]) ?? []),
+        ...((ps.data as any[]) ?? []).map((x) => ({ sale_id: x.sale_id, unit_cost: x.amount_brl, unit_price: 0, quantity: 1 })),
+      ]);
       await loadAlerts();
       setLoading(false);
     })();

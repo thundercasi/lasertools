@@ -1,11 +1,13 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Pencil, Trash2, ShoppingCart, Search, Plane, CheckCircle2, X as XIcon, ChevronDown, ChevronRight, Paperclip, FileText, ExternalLink } from 'lucide-react';
-import { supabase, type Purchase, type Supplier, type Part, type PurchaseItem, money, BRL, formatDate } from '../lib/supabase';
+import { supabase, type Purchase, type Supplier, type Part, type PurchaseItem, type PurchaseService, money, BRL, formatDate } from '../lib/supabase';
 import { useUsdRate } from '../lib/useUsdRate';
 import { useSessionState } from '../lib/useSessionState';
 import { Modal, Field, Badge, EmptyState, PageHeader, ConfirmDelete, ConfirmFinancialSync, statusTone, ViewEditFooter } from './ui';
 
 type ItemRow = { part_id: string; condition: string; quantity: number; unit_cost: number; serial_number: string };
+// Serviço de terceiro (ex.: instalação). Vai para o financeiro, mas não para o estoque.
+type ServiceRow = { description: string; amount: number; sale_id: string };
 type PurchaseFile = { id: string; purchase_id: string; file_name: string; file_path: string; content_type: string | null; file_size: number | null; created_at: string };
 const inputCls = 'input';
 
@@ -53,6 +55,7 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
     }
   }, [usd.effectiveRate, form.currency, form.exchange_rate, setForm]);
   const [rows, setRows] = useSessionState<ItemRow[]>('purchase:rows', [{ part_id: '', condition: 'Novo', quantity: 1, unit_cost: 0, serial_number: '' }]);
+  const [services, setServices] = useSessionState<ServiceRow[]>('purchase:services', []);
   const [open, setOpen] = useSessionState('purchase:open', false);
   const [saving, setSaving] = useState(false);
   const [confirmSync, setConfirmSync] = useState(false);
@@ -78,6 +81,7 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [expandedItems, setExpandedItems] = useState<Record<string, PurchaseItem[]>>({});
+  const [expandedServices, setExpandedServices] = useState<Record<string, PurchaseService[]>>({});
   const [expandedLoading, setExpandedLoading] = useState<string | null>(null);
 
   // Anexos (invoice, comprovante do câmbio, DI, NF...) — bucket privado, abertos por link temporário.
@@ -130,7 +134,11 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
     setExpandedId(id);
     if (!expandedItems[id]) {
       setExpandedLoading(id);
-      const { data } = await supabase.from('purchase_items').select('*, part:part_id(*)').eq('purchase_id', id);
+      const [{ data }, { data: sv }] = await Promise.all([
+        supabase.from('purchase_items').select('*, part:part_id(*)').eq('purchase_id', id),
+        supabase.from('purchase_services').select('*').eq('purchase_id', id).order('position'),
+      ]);
+      setExpandedServices((prev) => ({ ...prev, [id]: (sv as PurchaseService[]) ?? [] }));
       setExpandedItems((prev) => ({ ...prev, [id]: (data as any) ?? [] }));
       setExpandedLoading(null);
     }
@@ -228,6 +236,7 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
     setEditing(null);
     setForm({ ...emptyForm, code: `COMP-${String(maxNum + 1).padStart(4, '0')}`, rate_confirmed: true, first_installment_date: emptyForm.purchase_date });
     setRows([{ part_id: '', condition: 'Novo', quantity: 1, unit_cost: 0, serial_number: '' }]);
+    setServices([]);
     setFiles([]); setFileError('');
     setError(''); setOpen(true);
   };
@@ -235,10 +244,15 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
   const closeForm = () => {
     setOpen(false);
     setForm(emptyForm);
+    setServices([]);
     setRows([{ part_id: '', condition: 'Novo', quantity: 1, unit_cost: 0, serial_number: '' }]);
   };
 
   const openEdit = async (p: Purchase, view = false) => {
+    // Sem os serviços carregados, salvar a compra perderia o valor deles.
+    const { data: sv, error: svErr } = await supabase.from('purchase_services').select('*').eq('purchase_id', p.id).order('position');
+    if (svErr) { setLoadError(`Não foi possível abrir a compra: ${svErr.message}`); return; }
+    setServices(((sv as PurchaseService[]) ?? []).map((x) => ({ description: x.description, amount: Number(x.amount), sale_id: x.sale_id ?? '' })));
     setEditing(p);
     setViewing(view);
     setForm({
@@ -280,6 +294,10 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
     setError(''); setOpen(true);
   };
 
+  const servicesTotal = services.reduce((s, x) => s + (Number(x.amount) || 0), 0); // in form.currency
+  const updateService = (i: number, patch: Partial<ServiceRow>) =>
+    setServices((prev) => prev.map((x, idx) => (idx === i ? { ...x, ...patch } : x)));
+
   const updateRow = (i: number, patch: Partial<ItemRow>) => {
     setRows((prev) => prev.map((r, idx) => idx === i ? { ...r, ...patch } : r));
   };
@@ -318,7 +336,7 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
   //   taxa de câmbio  = valor do câmbio / US$ comprados
   // Sem o valor pago (compra ainda não fechada), usa a taxa estimada + IOF%.
   const isUSD = form.currency === 'USD';
-  const usdTotal = isUSD ? itemsTotal + foreignExtras : 0;
+  const usdTotal = isUSD ? itemsTotal + foreignExtras + servicesTotal : 0;
   const usdBought = Number(form.usd_amount) > 0 ? Number(form.usd_amount) : usdTotal;
   const brlPaid = Number(form.brl_paid) || 0;
   // Com o valor pago informado, o IOF é sempre 3,5%. Só compra antiga ainda estimada mantém o % que tinha.
@@ -330,20 +348,26 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
   const effectiveRate = paidMode ? brlPaid / usdBought : exchangeRate * (1 + iofPct / 100);
   const toBRL = (v: number) => (isUSD ? v * exchangeRate : v);
 
-  const subtotalBRL = toBRL(itemsTotal + foreignExtras);
+  const subtotalBRL = toBRL(itemsTotal + foreignExtras + servicesTotal);
   // IOF desta compra (se comprou mais dólares do que a compra usa, só a parte proporcional).
   const iofAmountBRL = isUSD ? subtotalBRL * iofPct / 100 : 0;
   // Total geral is always expressed in R$, since import tax and IOF can
   // never be converted and everything else must be brought to the same
   // currency before summing.
   const grandTotal = subtotalBRL + importTax + iofAmountBRL;
-  const extraCostsBRL = toBRL(foreignExtras) + importTax + iofAmountBRL;
+  // Rateado no custo das peças: o serviço (e o IOF dele) fica de fora.
+  const partsIofBRL = isUSD ? toBRL(itemsTotal + foreignExtras) * iofPct / 100 : 0;
+  const extraCostsBRL = toBRL(foreignExtras) + importTax + partsIofBRL;
 
   // Extracted so it can run BEFORE the "Atualizar financeiro?" dialog
   // opens — see the identical fix/explanation in Sales.tsx.
   const validateForm = (): string | null => {
     const validRows = rows.filter((r) => r.part_id);
-    if (validRows.length === 0) return 'Adicione ao menos uma peça à compra.';
+    const usedServices = services.filter((x) => x.description.trim() || Number(x.amount) > 0);
+    if (validRows.length === 0 && usedServices.length === 0) return 'Adicione ao menos uma peça ou um serviço à compra.';
+    if (usedServices.some((x) => !x.description.trim())) return 'Descreva o serviço contratado.';
+    if (usedServices.some((x) => !(Number(x.amount) > 0))) return 'Informe o valor de cada serviço.';
+    if (usedServices.length > 0 && !form.supplier_id) return 'Selecione o fornecedor (quem prestou o serviço).';
     if (isUSD && !paidMode && !(Number(form.exchange_rate) > 0)) return 'Informe o valor pago em R$ pelos dólares ou uma taxa de câmbio estimada.';
     return null;
   };
@@ -444,8 +468,29 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
           serial_number: r.serial_number || null,
         };
       });
-      const { error: ie } = await supabase.from('purchase_items').insert(itemPayload);
-      if (ie) { setError(ie.message); return; }
+      if (itemPayload.length > 0) {
+        const { error: ie } = await supabase.from('purchase_items').insert(itemPayload);
+        if (ie) { setError(ie.message); return; }
+      }
+
+      // Serviços: grava os atuais e só depois apaga os anteriores.
+      if (purchaseId) {
+        const { data: old, error: oldErr } = await supabase.from('purchase_services').select('id').eq('purchase_id', purchaseId);
+        if (oldErr) { setError(oldErr.message); return; }
+        const validServices = services.filter((x) => x.description.trim() && Number(x.amount) > 0);
+        if (validServices.length > 0) {
+          const { error: svErr } = await supabase.from('purchase_services').insert(validServices.map((x, position) => ({
+            purchase_id: purchaseId, position, sale_id: x.sale_id || null,
+            description: x.description.trim(), amount: Number(x.amount),
+            amount_brl: Math.round(toBRL(Number(x.amount)) * (isUSD ? 1 + iofPct / 100 : 1) * 100) / 100,
+          })));
+          if (svErr) { setError(`Falha ao gravar os serviços: ${svErr.message}`); return; }
+        }
+        if (old && old.length > 0) {
+          const { error: rmErr } = await supabase.from('purchase_services').delete().in('id', old.map((x: any) => x.id));
+          if (rmErr) { setError(`Falha ao atualizar os serviços: ${rmErr.message}`); return; }
+        }
+      }
 
       // Apply the new items on top of the (already reversed, if editing) stock/cost.
       for (const r of itemPayload) {
@@ -599,14 +644,14 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
                             </div>
                           )}
                           {expandedLoading === p.id ? (
-                            <div className="text-xs text-slate-400 py-2">Carregando peças...</div>
-                          ) : (expandedItems[p.id]?.length ?? 0) === 0 ? (
-                            <div className="text-xs text-slate-400 py-2">Nenhuma peça associada a esta compra.</div>
+                            <div className="text-xs text-slate-400 py-2">Carregando itens...</div>
+                          ) : (expandedItems[p.id]?.length ?? 0) + (expandedServices[p.id]?.length ?? 0) === 0 ? (
+                            <div className="text-xs text-slate-400 py-2">Nenhuma peça ou serviço nesta compra.</div>
                           ) : (
                             <table className="w-full text-sm">
                               <thead>
                                 <tr className="text-slate-400">
-                                  <th className="text-left font-medium py-1.5">Peça</th>
+                                  <th className="text-left font-medium py-1.5">Peça / serviço</th>
                                   <th className="text-left font-medium py-1.5">Marca</th>
                                   <th className="text-left font-medium py-1.5">Estado</th>
                                   <th className="text-right font-medium py-1.5">Qtd</th>
@@ -616,7 +661,7 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-slate-200/70">
-                                {expandedItems[p.id].map((it) => (
+                                {(expandedItems[p.id] ?? []).map((it) => (
                                   <tr key={it.id}>
                                     <td className="py-1.5 font-medium text-slate-800">{it.part?.name ?? '—'}</td>
                                     <td className="py-1.5 text-slate-500">{it.part?.brand || '—'}</td>
@@ -629,6 +674,20 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
                                     <td className="py-1.5 text-right text-slate-600">{money(Number(it.unit_cost), p.currency)}</td>
                                     <td className="py-1.5 text-right font-medium text-slate-800">{money(Number(it.unit_cost) * Number(it.quantity), p.currency)}</td>
                                     <td className="py-1.5 text-slate-500">{it.serial_number || '—'}</td>
+                                  </tr>
+                                ))}
+                                {(expandedServices[p.id] ?? []).map((sv) => (
+                                  <tr key={sv.id}>
+                                    <td className="py-1.5 font-medium text-slate-800">
+                                      {sv.description}
+                                      {sv.sale_id && <span className="text-xs font-normal text-slate-500"> · venda {salesList.find((s) => s.id === sv.sale_id)?.code ?? ''}</span>}
+                                    </td>
+                                    <td className="py-1.5 text-slate-500">—</td>
+                                    <td className="py-1.5"><Badge tone="violet">Serviço</Badge></td>
+                                    <td className="py-1.5 text-right text-slate-600">1</td>
+                                    <td className="py-1.5 text-right text-slate-600">{money(Number(sv.amount), p.currency)}</td>
+                                    <td className="py-1.5 text-right font-medium text-slate-800">{money(Number(sv.amount), p.currency)}</td>
+                                    <td className="py-1.5 text-slate-500">—</td>
                                   </tr>
                                 ))}
                               </tbody>
@@ -843,6 +902,36 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
                   );
                 })}
               </div>
+              {/* Serviços de terceiros */}
+              <div className="mt-4 border-t border-slate-200 pt-4">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="label mb-0">Serviços de terceiros</span>
+                  <button type="button" className="btn-ghost text-xs px-2 py-1"
+                    onClick={() => setServices((p) => [...p, { description: '', amount: 0, sale_id: '' }])}><Plus size={14} /> Adicionar serviço</button>
+                </div>
+                {services.length === 0 ? (
+                  <p className="text-xs text-slate-400">Instalação ou outro serviço pago a terceiro. Vai para Contas a Pagar e não mexe no estoque.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {services.map((x, i) => (
+                      <div key={i} className="grid grid-cols-12 gap-2 items-center">
+                        <input className={`${inputCls} col-span-5`} placeholder="Ex.: Instalação ndYag"
+                          value={x.description} onChange={(e) => updateService(i, { description: e.target.value })} />
+                        <select className={`${inputCls} col-span-4 text-xs`} title="Venda em que o serviço foi usado" value={x.sale_id}
+                          onChange={(e) => updateService(i, { sale_id: e.target.value })}>
+                          <option value="">— Venda (opcional) —</option>
+                          {salesList.map((s) => <option key={s.id} value={s.id}>{s.code} — {s.customer_name}</option>)}
+                        </select>
+                        <input type="number" step="0.01" min={0} className={`${inputCls} col-span-2 text-right`} placeholder="Valor"
+                          value={x.amount || ''} onChange={(e) => updateService(i, { amount: Number(e.target.value) })} />
+                        <button type="button" className="col-span-1 icon-btn hover:text-red-600 justify-self-center" title="Remover"
+                          onClick={() => setServices((p) => p.filter((_, idx) => idx !== i))}><XIcon size={16} /></button>
+                      </div>
+                    ))}
+                    <p className="text-xs text-slate-400">Com a venda escolhida, o custo do serviço é descontado do líquido dela.</p>
+                  </div>
+                )}
+              </div>
               <div className="mt-3 space-y-2">
                 <div className="grid grid-cols-2 gap-4">
                   <Field label="Valor do frete">
@@ -858,6 +947,12 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
                       <span className="text-slate-500">Itens:</span>
                       <span className="font-semibold text-slate-700">{money(computedTotal, form.currency)}</span>
                     </div>
+                    {servicesTotal > 0 && (
+                      <div className="flex justify-between gap-6">
+                        <span className="text-slate-500">Serviços:</span>
+                        <span className="font-semibold text-slate-700">{money(servicesTotal, form.currency)}</span>
+                      </div>
+                    )}
                     {freight > 0 && (
                       <div className="flex justify-between gap-6">
                         <span className="text-slate-500">Frete:</span>
