@@ -11,7 +11,7 @@ export default function Financial({ onOpenSale }: { onOpenSale?: (saleId: string
   const [items, setItems] = useState<Installment[]>([]);
   const [boletos, setBoletos] = useState<Record<string, Boleto>>({});
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<'overdue' | 'upcoming' | 'pending' | 'paid'>('pending');
+  const [filter, setFilter] = useState<'all' | 'overdue' | 'upcoming' | 'pending' | 'paid'>('pending');
   const [query, setQuery] = useState('');
   const [baixa, setBaixa] = useState<Installment | null>(null);
   const [baixaDate, setBaixaDate] = useState(new Date().toISOString().slice(0, 10));
@@ -83,7 +83,7 @@ export default function Financial({ onOpenSale }: { onOpenSale?: (saleId: string
     if (filter === 'paid') list = list.filter((i) => i.paid);
     else if (filter === 'overdue') list = list.filter(isOverdue);
     else if (filter === 'upcoming') list = list.filter((i) => !i.paid && !isOverdue(i)); // inclui as que vencem hoje
-    else list = list.filter((i) => !i.paid); // Pendentes = atrasadas + a vencer
+    else if (filter === 'pending') list = list.filter((i) => !i.paid); // Pendentes = atrasadas + a vencer
     const q = query.trim().toLowerCase();
     if (q) {
       list = list.filter((i) =>
@@ -212,6 +212,7 @@ export default function Financial({ onOpenSale }: { onOpenSale?: (saleId: string
     { id: 'upcoming' as const, label: 'A vencer', count: items.filter((i) => !i.paid && !isOverdue(i)).length },
     { id: 'pending' as const, label: 'Pendentes', count: items.filter((i) => !i.paid).length },
     { id: 'paid' as const, label: 'Pagas', count: items.filter((i) => i.paid).length },
+    { id: 'all' as const, label: 'Todas', count: items.length },
   ];
 
   return (
