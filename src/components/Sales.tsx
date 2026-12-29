@@ -16,7 +16,7 @@ const emptyForm = {
   sale_date: new Date().toISOString().slice(0, 10),
   currency: 'BRL', total_amount: 0, installment_count: 1, installment_interval_days: 30,
   first_installment_date: new Date().toISOString().slice(0, 10),
-  nf_tax: 0, nf_fee: 0, salesperson_commission: 0, referral_commission: 0, card_fee_percent: 0,
+  nf_tax: 0, nf_fee: 0, salesperson_commission: 0, referral_commission: 0, referral_due_date: '', card_fee_percent: 0,
   delivery_fee: 0, delivery_cost: 0, notes: '',
 };
 
@@ -418,6 +418,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
       nf_tax: Number(s.nf_tax) || 0, nf_fee: Number(s.nf_fee) || 0,
       salesperson_commission: Number(s.salesperson_commission) || 0,
       referral_commission: Number(s.referral_commission) || 0,
+      referral_due_date: s.referral_due_date ?? '',
       card_fee_percent: Number(s.card_fee_percent) || 0,
       delivery_fee: Number(s.delivery_fee) || 0, delivery_cost: Number(s.delivery_cost) || 0,
       notes: s.notes ?? '',
@@ -532,6 +533,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
         nf_fee: Number(form.nf_fee),
         salesperson_commission: Number(form.salesperson_commission),
         referral_commission: form.referrer_id ? Number(form.referral_commission) : 0,
+        referral_due_date: form.referrer_id ? form.referral_due_date || null : null,
         card_fee_percent: Number(form.card_fee_percent),
         delivery_fee: Number(form.delivery_fee),
         delivery_cost: Number(form.delivery_cost),
@@ -1227,6 +1229,11 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
                 <Field label="Comissão Indicação (%)">
                   <input type="number" step="0.01" min={0} className={inputCls} value={form.referral_commission} onChange={(e) => setForm({ ...form, referral_commission: Number(e.target.value) })} />
                   {Number(form.referral_commission) > 0 && saleTotal > 0 && <p className="text-xs text-slate-400 mt-1">= {BRL(saleTotal * Number(form.referral_commission) / 100)}</p>}
+                </Field>
+              )}
+              {form.referrer_id && (
+                <Field label="Vencimento da indicação" hint="vai para o Contas a Pagar; vazio = data da 1ª parcela">
+                  <input type="date" className={inputCls} value={form.referral_due_date} onChange={(e) => setForm({ ...form, referral_due_date: e.target.value })} />
                 </Field>
               )}
               <Field label="Taxa Cartão (%)" hint="digite a taxa real da operadora para este nº de parcelas">

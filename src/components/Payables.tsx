@@ -3,7 +3,10 @@ import { Wallet, CheckCircle2, Clock, AlertCircle, Bell, Search, Undo2 } from 'l
 import { supabase, type Installment, BRL, money, formatDate } from '../lib/supabase';
 import { Modal, Field, Badge, EmptyState, PageHeader } from './ui';
 
-export default function Payables({ onOpenPurchase }: { onOpenPurchase?: (purchaseId: string) => void } = {}) {
+// Comissão de quem indicou a venda (terceiro).
+const isReferral = (i: Installment) => i.reference_type === 'sale_referral';
+
+export default function Payables({ onOpenPurchase, onOpenSale }: { onOpenPurchase?: (purchaseId: string) => void; onOpenSale?: (saleId: string) => void } = {}) {
   const [items, setItems] = useState<Installment[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<'all' | 'pending' | 'overdue' | 'paid' | 'today'>('all');
@@ -18,11 +21,11 @@ export default function Payables({ onOpenPurchase }: { onOpenPurchase?: (purchas
     setLoading(true);
     let res = await supabase
       .from('installments')
-      .select('*, supplier:supplier_id(*), purchase:purchase_id(*), maintenance:maintenance_id(*, part:part_id(*)), service_order:service_order_id(id, code)')
-      .in('reference_type', ['purchase', 'maintenance', 'service_order'])
+      .select('*, supplier:supplier_id(*), purchase:purchase_id(*), maintenance:maintenance_id(*, part:part_id(*)), service_order:service_order_id(id, code), sale:sale_id(id, code, total_amount, referral_commission, referrer:referrer_id(name))')
+      .in('reference_type', ['purchase', 'maintenance', 'service_order', 'sale_referral'])
       .order('due_date', { ascending: true });
     if (res.error && /relationship.*schema cache/i.test(res.error.message)) {
-      res = await supabase.from('installments').select('*').in('reference_type', ['purchase', 'maintenance', 'service_order']).order('due_date', { ascending: true });
+      res = await supabase.from('installments').select('*').in('reference_type', ['purchase', 'maintenance', 'service_order', 'sale_referral']).order('due_date', { ascending: true });
     }
     setItems((res.data as Installment[]) ?? []);
     setLoading(false);
@@ -45,6 +48,7 @@ export default function Payables({ onOpenPurchase }: { onOpenPurchase?: (purchas
       list = list.filter((i) =>
         (i.supplier?.name ?? '').toLowerCase().includes(q) ||
         (i.purchase?.code ?? '').toLowerCase().includes(q) ||
+        (isReferral(i) && `${i.sale?.referrer?.name ?? ''} ${i.sale?.code ?? ''} comissão indicação`.toLowerCase().includes(q)) ||
         (i.service_order?.code ?? '').toLowerCase().includes(q) ||
         (i.maintenance?.part?.name ?? '').toLowerCase().includes(q) ||
         (i.maintenance?.provider ?? '').toLowerCase().includes(q) ||
@@ -112,7 +116,7 @@ export default function Payables({ onOpenPurchase }: { onOpenPurchase?: (purchas
 
   return (
     <div>
-      <PageHeader title="Contas a Pagar" subtitle="Gestão de parcelas de compras e vencimentos." />
+      <PageHeader title="Contas a Pagar" subtitle="Parcelas de compras, serviços e comissões de indicação." />
 
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 mb-6">
         <div className="card p-5">
@@ -161,7 +165,7 @@ export default function Payables({ onOpenPurchase }: { onOpenPurchase?: (purchas
         </div>
         <div className="relative sm:ml-auto sm:w-64">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
-          <input className="input pl-10" placeholder="Buscar fornecedor, nº da compra, peça ou prestador..." value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input className="input pl-10" placeholder="Buscar fornecedor, indicador, nº da compra/venda, peça ou prestador..." value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
       </div>
 
@@ -169,14 +173,14 @@ export default function Payables({ onOpenPurchase }: { onOpenPurchase?: (purchas
         {loading ? (
           <div className="p-8 text-center text-slate-400 text-sm">Carregando...</div>
         ) : filtered.length === 0 ? (
-          <EmptyState icon={Wallet} title="Nenhuma parcela encontrada" subtitle="As parcelas aparecem aqui quando compras (à vista ou parceladas) são registradas." />
+          <EmptyState icon={Wallet} title="Nenhuma parcela encontrada" subtitle="As parcelas aparecem aqui quando compras ou vendas com indicação são registradas." />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full">
               <thead className="bg-slate-50 border-b border-slate-200">
                 <tr>
                   <th className="th">Origem</th>
-                  <th className="th">Compra</th>
+                  <th className="th">Referente a</th>
                   <th className="th">Vencimento</th>
                   <th className="th">Parcela</th>
                   <th className="th">Status</th>
@@ -199,6 +203,8 @@ export default function Payables({ onOpenPurchase }: { onOpenPurchase?: (purchas
                             </div>
                             {i.maintenance?.provider && <div className="text-xs font-normal text-slate-400">{i.maintenance.provider}</div>}
                           </>
+                        ) : isReferral(i) ? (
+                          i.sale?.referrer?.name ?? '—'
                         ) : (
                           i.supplier?.name ?? '—'
                         )}
@@ -216,6 +222,16 @@ export default function Payables({ onOpenPurchase }: { onOpenPurchase?: (purchas
                               total {BRL(Number(i.purchase.total_amount))}
                               {i.purchase.currency === 'USD' && i.purchase.total_usd != null && <> · {money(Number(i.purchase.total_usd), 'USD')}</>}
                             </div>
+                          </>
+                        ) : isReferral(i) && i.sale ? (
+                          <>
+                            {onOpenSale ? (
+                              <button type="button" className="font-medium text-sky-700 hover:underline" title="Abrir a venda"
+                                onClick={() => onOpenSale(i.sale!.id)}>{i.sale.code}</button>
+                            ) : (
+                              <div className="font-medium text-slate-800">{i.sale.code}</div>
+                            )}
+                            <div className="text-xs text-slate-400">comissão de indicação · {Number(i.sale.referral_commission)}% de {BRL(Number(i.sale.total_amount))}</div>
                           </>
                         ) : i.service_order ? (
                           <>
@@ -299,7 +315,7 @@ export default function Payables({ onOpenPurchase }: { onOpenPurchase?: (purchas
           <div className="space-y-4">
             <div className="bg-slate-50 rounded-xl p-4 text-sm">
               <div className="flex justify-between">
-                <span className="text-slate-500">{baixa.reference_type === 'maintenance' ? 'Manutenção' : 'Fornecedor'}</span>
+                <span className="text-slate-500">{baixa.reference_type === 'maintenance' ? 'Manutenção' : isReferral(baixa) ? 'Indicação' : 'Fornecedor'}</span>
                 <span className="font-medium text-slate-900 inline-flex items-center gap-1.5">
                   {baixa.reference_type === 'maintenance'
                     ? <>
@@ -307,7 +323,7 @@ export default function Payables({ onOpenPurchase }: { onOpenPurchase?: (purchas
                         {baixa.maintenance?.part?.brand && <span className="text-slate-400 font-normal">— {baixa.maintenance.part.brand}</span>}
                         {baixa.maintenance?.provider && <span className="text-slate-400 font-normal">· {baixa.maintenance.provider}</span>}
                       </>
-                    : (baixa.supplier?.name ?? '—')}
+                    : isReferral(baixa) ? `${baixa.sale?.referrer?.name ?? '—'} · ${baixa.sale?.code ?? ''}` : (baixa.supplier?.name ?? '—')}
                 </span>
               </div>
               <div className="flex justify-between mt-1">

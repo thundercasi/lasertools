@@ -243,6 +243,9 @@ export type Sale = {
   salesperson_commission: number;
   referrer_id: string | null;
   referral_commission: number;
+  /** Vencimento da comissão de indicação no Contas a Pagar; vazio = data da 1ª parcela da venda. */
+  referral_due_date: string | null;
+  referrer?: { name: string } | null;
   card_fee_percent: number;
   delivery_fee: number;
   delivery_cost: number;
@@ -318,7 +321,8 @@ export type Boleto = {
 export type Installment = {
   id: string;
   reference_id: string;
-  /** 'sale_reimbursement' = reembolso cobrado do cliente à parte da venda (sem NF). */
+  /** 'sale_reimbursement' = reembolso cobrado do cliente à parte da venda (sem NF).
+   *  'sale_referral' = comissão de quem indicou a venda (a pagar; gerada pelo banco). */
   reference_type: string;
   description?: string | null;
   sale_id: string | null;

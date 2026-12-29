@@ -179,7 +179,7 @@ export default function App() {
       case 'sales': return <Sales onNewCustomer={goToNewCustomer} openId={openIdFor('sales')} onOpenConsumed={consumeOpen} onRecordClosed={recordClosed} />;
       case 'customers': return <Customers autoOpenNew={autoOpenNewCustomer} onAutoOpenNewConsumed={() => setAutoOpenNewCustomer(false)} />;
       case 'financial': return <Financial onOpenSale={canSee('sales') ? (id) => goToRecord('sales', id, true) : undefined} />;
-      case 'payables': return <Payables onOpenPurchase={canSee('purchases') ? (id) => goToRecord('purchases', id, true) : undefined} />;
+      case 'payables': return <Payables onOpenSale={canSee('sales') ? (id) => goToRecord('sales', id, true) : undefined} onOpenPurchase={canSee('purchases') ? (id) => goToRecord('purchases', id, true) : undefined} />;
       case 'competition': return <Competition />;
       case 'settings': return <Settings />;
       case 'users': return <UsersScreen myId={session.user.id} />;
