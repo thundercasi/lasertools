@@ -9,7 +9,7 @@ const isReferral = (i: Installment) => i.reference_type === 'sale_referral';
 export default function Payables({ onOpenPurchase, onOpenSale }: { onOpenPurchase?: (purchaseId: string) => void; onOpenSale?: (saleId: string) => void } = {}) {
   const [items, setItems] = useState<Installment[]>([]);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<'all' | 'pending' | 'overdue' | 'paid' | 'today'>('all');
+  const [filter, setFilter] = useState<'all' | 'overdue' | 'upcoming' | 'pending' | 'paid'>('pending');
   const [query, setQuery] = useState('');
   const [baixa, setBaixa] = useState<Installment | null>(null);
   const [baixaDate, setBaixaDate] = useState(new Date().toISOString().slice(0, 10));
@@ -40,9 +40,10 @@ export default function Payables({ onOpenPurchase, onOpenSale }: { onOpenPurchas
   const filtered = useMemo(() => {
     let list = items;
     if (filter === 'paid') list = list.filter((i) => i.paid);
-    else if (filter === 'pending') list = list.filter((i) => !i.paid && !isOverdue(i) && !isDueToday(i));
+    // Pendentes = atrasadas + a vencer (as de hoje entram em A vencer).
+    else if (filter === 'pending') list = list.filter((i) => !i.paid);
     else if (filter === 'overdue') list = list.filter(isOverdue);
-    else if (filter === 'today') list = list.filter(isDueToday);
+    else if (filter === 'upcoming') list = list.filter((i) => !i.paid && !isOverdue(i));
     const q = query.trim().toLowerCase();
     if (q) {
       list = list.filter((i) =>
@@ -107,11 +108,11 @@ export default function Payables({ onOpenPurchase, onOpenSale }: { onOpenPurchas
   };
 
   const filters = [
-    { id: 'all' as const, label: 'Todas', count: items.length },
-    { id: 'today' as const, label: 'Vencem hoje', count: dueTodayCount },
     { id: 'overdue' as const, label: 'Atrasadas', count: overdueCount },
-    { id: 'pending' as const, label: 'Pendentes', count: items.filter((i) => !i.paid && !isOverdue(i) && !isDueToday(i)).length },
+    { id: 'upcoming' as const, label: 'A vencer', count: items.filter((i) => !i.paid && !isOverdue(i)).length },
+    { id: 'pending' as const, label: 'Pendentes', count: items.filter((i) => !i.paid).length },
     { id: 'paid' as const, label: 'Pagas', count: items.filter((i) => i.paid).length },
+    { id: 'all' as const, label: 'Todas', count: items.length },
   ];
 
   return (
