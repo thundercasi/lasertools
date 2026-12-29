@@ -12,11 +12,11 @@ const SALE_STATUS = ['Pendente', 'Em andamento', 'Concluída', 'Cancelada'] as c
 const SALE_PAYMENT_METHODS = ['PIX', 'Cartão de crédito', 'Cartão de débito', 'Boleto', 'Transferência', 'Dinheiro', 'Troca/Permuta'] as const;
 
 const emptyForm = {
-  code: '', customer_id: '', seller_id: '', status: 'Pendente', payment_method: '',
+  code: '', customer_id: '', seller_id: '', referrer_id: '', status: 'Pendente', payment_method: '',
   sale_date: new Date().toISOString().slice(0, 10),
   currency: 'BRL', total_amount: 0, installment_count: 1, installment_interval_days: 30,
   first_installment_date: new Date().toISOString().slice(0, 10),
-  nf_tax: 0, nf_fee: 0, salesperson_commission: 0, card_fee_percent: 0,
+  nf_tax: 0, nf_fee: 0, salesperson_commission: 0, referral_commission: 0, card_fee_percent: 0,
   delivery_fee: 0, delivery_cost: 0, notes: '',
 };
 
@@ -347,11 +347,12 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
         s.customer?.name.toLowerCase().includes(q) ||
         groupOf(s.customer_id).toLowerCase().includes(q) ||
         sellerName(s.seller_id).toLowerCase().includes(q) ||
+        sellerName(s.referrer_id).toLowerCase().includes(q) ||
         s.status.toLowerCase().includes(q)
       );
     }
     return list;
-  }, [items, query, customerFilter, groupFilter, sellerFilter, customers, groupNames]);
+  }, [items, query, customerFilter, groupFilter, sellerFilter, customers, groupNames, sellers]);
 
   const computedTotal = useMemo(
     () => rows.reduce((sum, r) => sum + (r.part_id ? r.quantity * r.unit_price : 0), 0),
@@ -410,12 +411,13 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
     // Venda gerada por OS não tem itens de estoque: só consulta por aqui.
     setViewing(view || !!s.service_order_id);
     setForm({
-      code: s.code, customer_id: s.customer_id ?? '', seller_id: s.seller_id ?? '', status: s.status, payment_method: s.payment_method ?? '',
+      code: s.code, customer_id: s.customer_id ?? '', seller_id: s.seller_id ?? '', referrer_id: s.referrer_id ?? '', status: s.status, payment_method: s.payment_method ?? '',
       sale_date: s.sale_date, currency: s.currency, total_amount: Number(s.total_amount) || 0,
       installment_count: s.installment_count, installment_interval_days: s.installment_interval_days,
       first_installment_date: s.first_installment_date ?? s.sale_date,
       nf_tax: Number(s.nf_tax) || 0, nf_fee: Number(s.nf_fee) || 0,
       salesperson_commission: Number(s.salesperson_commission) || 0,
+      referral_commission: Number(s.referral_commission) || 0,
       card_fee_percent: Number(s.card_fee_percent) || 0,
       delivery_fee: Number(s.delivery_fee) || 0, delivery_cost: Number(s.delivery_cost) || 0,
       notes: s.notes ?? '',
@@ -517,6 +519,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
       const payload = {
         customer_id: form.customer_id || null,
         seller_id: form.seller_id || null,
+        referrer_id: form.referrer_id || null,
         status: form.status,
         payment_method: form.payment_method || null,
         sale_date: form.sale_date,
@@ -528,6 +531,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
         nf_tax: Number(form.nf_tax),
         nf_fee: Number(form.nf_fee),
         salesperson_commission: Number(form.salesperson_commission),
+        referral_commission: form.referrer_id ? Number(form.referral_commission) : 0,
         card_fee_percent: Number(form.card_fee_percent),
         delivery_fee: Number(form.delivery_fee),
         delivery_cost: Number(form.delivery_cost),
@@ -671,7 +675,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
     const fee = Number(form.delivery_fee) || 0;
     const cost = Number(form.delivery_cost) || 0;
     const totalCost = rows.reduce((s, r) => s + (r.part_id ? unitCostOf(r) * r.quantity : 0), 0);
-    const ded = t * (Number(form.nf_tax) + Number(form.nf_fee) + Number(form.salesperson_commission) + Number(form.card_fee_percent)) / 100;
+    const ded = t * (Number(form.nf_tax) + Number(form.nf_fee) + Number(form.salesperson_commission) + Number(form.referral_commission) + Number(form.card_fee_percent)) / 100;
     const expenses = shownExpenses.reduce((s, e) => s + Number(e.amount), 0);
     const thirdPartyCost = thirdParty.reduce((s, x) => s + Number(x.amount_brl), 0);
     return { gross: t + fee, ded, cost, totalCost, expenses, thirdPartyCost, net: t + fee - ded - cost - totalCost - expenses - thirdPartyCost + reimbTotal };
@@ -703,7 +707,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
         </select>
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
-          <input className="input pl-10" placeholder="Buscar por nº da venda, cliente, vendedor ou status..." value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input className="input pl-10" placeholder="Buscar por nº da venda, cliente, vendedor, indicação ou status..." value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
         {(customerFilter || groupFilter || sellerFilter || query) && (
           <button className="btn-ghost shrink-0" onClick={() => { setCustomerFilter(''); setGroupFilter(''); setSellerFilter(''); setQuery(''); }}>
@@ -741,7 +745,7 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
               <tbody className="divide-y divide-slate-100">
                 {filtered.map((s) => {
                   const t = Number(s.total_amount) + Number(s.delivery_fee || 0);
-                  const ded = t * (Number(s.nf_tax) + Number(s.nf_fee) + Number(s.salesperson_commission) + Number(s.card_fee_percent)) / 100;
+                  const ded = t * (Number(s.nf_tax) + Number(s.nf_fee) + Number(s.salesperson_commission) + Number(s.referral_commission || 0) + Number(s.card_fee_percent)) / 100;
                   const cogs = costBySale[s.id] ?? 0;
                   const net = t - ded - Number(s.delivery_cost || 0) - cogs - (expBySale[s.id] ?? 0) + (reimbBySale[s.id] ?? 0);
                   return (
@@ -756,7 +760,9 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
                           {s.customer?.name ?? '—'}
                           {s.service_order_id && <span className="ml-2 align-middle"><Badge tone="violet">Serviço</Badge></span>}
                         </td>
-                        <td className="td text-slate-600 whitespace-nowrap">{sellerName(s.seller_id) || <span className="text-slate-400">—</span>}</td>
+                        <td className="td text-slate-600 whitespace-nowrap">{sellerName(s.seller_id) || <span className="text-slate-400">—</span>}
+                          {s.referrer_id && <div className="text-xs text-slate-400">Indicação: {sellerName(s.referrer_id) || '—'}</div>}
+                        </td>
                         <td className="td text-slate-500">{formatDate(s.sale_date)}</td>
                         <td className="td text-slate-600">
                           {s.installment_count}x
@@ -864,9 +870,8 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
                 <select className={inputCls} value={form.seller_id}
                   onChange={(e) => {
                     const sel = sellers.find((x) => x.id === e.target.value);
-                    const pct = Number(sel?.commission_percent) || 0;
-                    // Sugere a comissão padrão do vendedor (dá para ajustar abaixo).
-                    setForm({ ...form, seller_id: e.target.value, ...(pct > 0 ? { salesperson_commission: pct } : {}) });
+                    // Cada vendedor tem sua comissão fixa (dá para ajustar abaixo).
+                    setForm({ ...form, seller_id: e.target.value, salesperson_commission: Number(sel?.commission_percent) || 0 });
                   }}>
                   <option value="">— Selecione —</option>
                   {sellers.filter((x) => (x.active && x.is_seller !== false) || x.id === form.seller_id).map((x) => (
@@ -874,6 +879,19 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
                   ))}
                 </select>
                 {sellers.length === 0 && <p className="text-xs text-amber-600 mt-1">Nenhum vendedor cadastrado — cadastre em Colaboradores.</p>}
+              </Field>
+              <Field label="Indicação" hint="terceiro que indicou e recebe comissão">
+                <select className={inputCls} value={form.referrer_id}
+                  onChange={(e) => {
+                    const sel = sellers.find((x) => x.id === e.target.value);
+                    setForm({ ...form, referrer_id: e.target.value, referral_commission: Number(sel?.commission_percent) || 0 });
+                  }}>
+                  <option value="">Sem indicação</option>
+                  {sellers.filter((x) => (x.active && x.is_referrer) || x.id === form.referrer_id).map((x) => (
+                    <option key={x.id} value={x.id}>{x.name}{x.active ? '' : ' (inativo)'}</option>
+                  ))}
+                </select>
+                {!sellers.some((x) => x.is_referrer) && <p className="text-xs text-slate-400 mt-1">Cadastre em Colaboradores, tipo "Indicador".</p>}
               </Field>
               <Field label="Data">
                 <input
@@ -1202,7 +1220,15 @@ export default function Sales({ onNewCustomer, openId, onOpenConsumed, onRecordC
             <div className="grid sm:grid-cols-3 gap-4">
               <Field label="Imposto NF (%)"><input type="number" step="0.01" className={inputCls} value={form.nf_tax} onChange={(e) => setForm({ ...form, nf_tax: Number(e.target.value) })} /></Field>
               <Field label="Taxa NF (%)"><input type="number" step="0.01" className={inputCls} value={form.nf_fee} onChange={(e) => setForm({ ...form, nf_fee: Number(e.target.value) })} /></Field>
-              <Field label="Comissão Vendedor (%)"><input type="number" step="0.01" className={inputCls} value={form.salesperson_commission} onChange={(e) => setForm({ ...form, salesperson_commission: Number(e.target.value) })} /></Field>
+              <Field label="Comissão Vendedor (%)"><input type="number" step="0.01" className={inputCls} value={form.salesperson_commission} onChange={(e) => setForm({ ...form, salesperson_commission: Number(e.target.value) })} />
+                {Number(form.salesperson_commission) > 0 && saleTotal > 0 && <p className="text-xs text-slate-400 mt-1">= {BRL(saleTotal * Number(form.salesperson_commission) / 100)}</p>}
+              </Field>
+              {form.referrer_id && (
+                <Field label="Comissão Indicação (%)">
+                  <input type="number" step="0.01" min={0} className={inputCls} value={form.referral_commission} onChange={(e) => setForm({ ...form, referral_commission: Number(e.target.value) })} />
+                  {Number(form.referral_commission) > 0 && saleTotal > 0 && <p className="text-xs text-slate-400 mt-1">= {BRL(saleTotal * Number(form.referral_commission) / 100)}</p>}
+                </Field>
+              )}
               <Field label="Taxa Cartão (%)" hint="digite a taxa real da operadora para este nº de parcelas">
                 <input type="number" step="0.01" className={inputCls} value={form.card_fee_percent} onChange={(e) => setForm({ ...form, card_fee_percent: Number(e.target.value) })} />
               </Field>

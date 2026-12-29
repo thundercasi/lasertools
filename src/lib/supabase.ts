@@ -93,6 +93,8 @@ export type Seller = {
   phone: string | null;
   commission_percent: number;
   is_seller: boolean;
+  // Terceiro que indica clientes e recebe comissão pela indicação.
+  is_referrer: boolean;
   active: boolean;
   notes: string | null;
   created_at: string;
@@ -239,6 +241,8 @@ export type Sale = {
   nf_tax: number;
   nf_fee: number;
   salesperson_commission: number;
+  referrer_id: string | null;
+  referral_commission: number;
   card_fee_percent: number;
   delivery_fee: number;
   delivery_cost: number;

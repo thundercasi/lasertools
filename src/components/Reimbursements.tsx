@@ -127,7 +127,7 @@ export function ExpenseModal({ expense, saleId, draft, onDraft, onClose, onSaved
     onSaved();
   };
 
-  const activeCollabs = collabs.filter((c) => c.active || c.id === form.collaborator_id);
+  const activeCollabs = collabs.filter((c) => (c.active && !c.is_referrer) || c.id === form.collaborator_id);
 
   return (
     <Modal title={init ? 'Editar despesa' : 'Nova despesa'} onClose={onClose}>
@@ -331,7 +331,7 @@ export default function Reimbursements() {
         </select>
         <select className="input sm:w-56" value={collabFilter} onChange={(e) => setCollabFilter(e.target.value)}>
           <option value="">Todos os colaboradores</option>
-          {collabs.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          {collabs.filter((c) => !c.is_referrer).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
         <input type="month" className="input sm:w-44" title="Mês da despesa (vazio = todos)" value={month} onChange={(e) => setMonth(e.target.value)} />
         {month && <button className="btn-ghost" onClick={() => setMonth('')}>Todos os meses</button>}

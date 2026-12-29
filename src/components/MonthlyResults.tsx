@@ -123,7 +123,7 @@ export default function MonthlyResults() {
       twelveMonthsAgo.setDate(1);
       const { data } = await supabase
         .from('sales')
-        .select('id, sale_date, status, total_amount, delivery_fee, delivery_cost, nf_tax, nf_fee, salesperson_commission, card_fee_percent, service_cost, sale_items(quantity, unit_cost), sale_expenses(amount), purchase_services(amount_brl), installments(amount, reference_type)')
+        .select('id, sale_date, status, total_amount, delivery_fee, delivery_cost, nf_tax, nf_fee, salesperson_commission, referral_commission, card_fee_percent, service_cost, sale_items(quantity, unit_cost), sale_expenses(amount), purchase_services(amount_brl), installments(amount, reference_type)')
         .neq('status', 'Cancelada')
         .gte('sale_date', twelveMonthsAgo.toISOString().slice(0, 10));
       setSales(data ?? []);
@@ -165,7 +165,7 @@ export default function MonthlyResults() {
         // Serviço de terceiro lançado em Compras e ligado a esta venda.
         + terceiros - abatido;
       const lucro = t - cogs; // gross profit — revenue minus the real cost of the parts sold
-      const ded = t * (Number(s.nf_tax) + Number(s.nf_fee) + Number(s.salesperson_commission) + Number(s.card_fee_percent)) / 100;
+      const ded = t * (Number(s.nf_tax) + Number(s.nf_fee) + Number(s.salesperson_commission) + Number(s.referral_commission || 0) + Number(s.card_fee_percent)) / 100;
       // Despesas de colaboradores lançadas na venda (viagem, combustível...).
       const despesas = ((s.sale_expenses ?? []) as any[]).reduce((sum, e) => sum + Number(e.amount), 0);
       const resultado = lucro - ded - Number(s.delivery_cost || 0) - despesas + (reembolso - abatido);
@@ -194,7 +194,7 @@ export default function MonthlyResults() {
         </div>
       </div>
       <p className="text-xs text-slate-400 mb-4">
-        Resultado = lucro da venda menos só os custos daquela venda (impostos, comissão, cartão, frete, despesas de colaboradores) — não inclui dívidas antigas nem compras de reposição.
+        Resultado = lucro da venda menos só os custos daquela venda (impostos, comissões, cartão, frete, despesas de colaboradores) — não inclui dívidas antigas nem compras de reposição.
       </p>
 
       {loading ? (
