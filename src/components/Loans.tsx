@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, HandCoins, ArrowDownLeft, ArrowUpRight, Percent } from 'lucide-react';
+import { Plus, Pencil, Trash2, HandCoins, ArrowDownLeft, ArrowUpRight } from 'lucide-react';
 import { supabase, BRL, formatDate } from '../lib/supabase';
-import { buildLedger, useSelic, INTEREST_START, type LedgerRow } from '../lib/selic';
+import { computeLoans, useSelic, INTEREST_START, type LoanState } from '../lib/selic';
 import { Modal, Field, Badge, EmptyState, PageHeader, ConfirmDelete, ViewEditFooter } from './ui';
 
 // Empréstimos de sócios (juros pela SELIC desde 10/12/2026, ver lib/selic) — conta corrente da empresa com cada sócio.
@@ -53,33 +53,32 @@ export default function Loans() {
 
   const lenders = useMemo(() => Array.from(new Set(entries.map((e) => e.lender))).sort(), [entries]);
 
-  // Totais e extrato de cada sócio, com os juros lançados automaticamente.
-  const { byLender, statement } = useMemo(() => {
+  // Totais de cada sócio e situação (juros e saldo) de cada empréstimo.
+  const { byLender, loanOf } = useMemo(() => {
     const byLender = new Map<string, { lent: number; returned: number; interest: number; balance: number }>();
-    const statement: { lender: string; row: LedgerRow<Entry> }[] = [];
+    const loanOf = new Map<string, LoanState>();
     for (const lender of lenders) {
       const own = entries.filter((e) => e.lender === lender);
-      const { rows, balance, interest } = buildLedger(own, selic.rates, today());
+      const { byId, balance, interest } = computeLoans(own, selic.rates, today());
       byLender.set(lender, {
         lent: own.filter((e) => e.kind === 'Empréstimo').reduce((s, e) => s + e.amount, 0),
         returned: own.filter((e) => e.kind === 'Devolução').reduce((s, e) => s + e.amount, 0),
         interest, balance,
       });
-      rows.forEach((row) => statement.push({ lender, row }));
+      byId.forEach((v, id) => loanOf.set(id, v));
     }
-    // Ordenação estável: na mesma data, mantém a ordem do extrato de cada sócio.
-    statement.sort((a, b) => a.row.date.localeCompare(b.row.date));
-    return { byLender, statement };
+    return { byLender, loanOf };
   }, [entries, lenders, selic.rates]);
 
   const balanceOf = (lender: string) => byLender.get(lender)?.balance ?? 0;
-  const totalInterest = lenders.reduce((s, l) => s + (byLender.get(l)?.interest ?? 0), 0);
+  const sumOf = (k: 'lent' | 'returned' | 'interest') => lenders.reduce((s, l) => s + (byLender.get(l)?.[k] ?? 0), 0);
+  const totals = { lent: sumOf('lent'), returned: sumOf('returned'), interest: sumOf('interest') };
   const totalOwed = lenders.reduce((s, l) => s + balanceOf(l), 0);
 
   // Lista mais recente primeiro.
   const visible = useMemo(
-    () => statement.filter((x) => !lenderFilter || x.lender === lenderFilter).slice().reverse(),
-    [statement, lenderFilter],
+    () => entries.filter((e) => !lenderFilter || e.lender === lenderFilter).slice().reverse(),
+    [entries, lenderFilter],
   );
 
   const openNew = () => {
@@ -132,7 +131,7 @@ export default function Loans() {
     const lender = form.lender.trim();
     if (!lender || !form.entry_date) return 0;
     const others = entries.filter((e) => e.lender === lender && e.id !== editing?.id && e.entry_date <= form.entry_date);
-    return buildLedger(others, selic.rates, form.entry_date).balance;
+    return computeLoans(others, selic.rates, form.entry_date).balance;
   }, [entries, editing, form.lender, form.entry_date, selic.rates]);
   const overReturn = form.kind === 'Devolução' && Number(form.amount) > currentBalance + 0.01;
 
@@ -155,12 +154,29 @@ export default function Loans() {
       )}
 
       {/* Saldos por sócio */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <div className="card p-5">
-          <div className="text-xs font-semibold text-slate-400 uppercase tracking-wide">Total devido aos sócios</div>
-          <div className={`mt-2 text-2xl font-bold ${totalOwed > 0 ? 'text-amber-700' : 'text-slate-900'}`}>{BRL(totalOwed)}</div>
-          <div className="text-xs text-slate-400 mt-1">{lenders.length} {lenders.length === 1 ? 'sócio' : 'sócios'} · inclui juros de {BRL(totalInterest)}</div>
+      <div className="card p-5 mb-4">
+        <div className={`grid grid-cols-1 gap-4 ${totals.returned > 0 ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
+          <div>
+            <div className="text-xs font-semibold text-slate-400 uppercase tracking-wide">Valor emprestado</div>
+            <div className="mt-2 text-2xl font-bold text-slate-900">{BRL(totals.lent)}</div>
+          </div>
+          <div>
+            <div className="text-xs font-semibold text-slate-400 uppercase tracking-wide">Juros SELIC</div>
+            <div className="mt-2 text-2xl font-bold text-violet-700">+ {BRL(totals.interest)}</div>
+          </div>
+          {totals.returned > 0 && (
+            <div>
+              <div className="text-xs font-semibold text-slate-400 uppercase tracking-wide">Já devolvido</div>
+              <div className="mt-2 text-2xl font-bold text-emerald-700">− {BRL(totals.returned)}</div>
+            </div>
+          )}
+          <div>
+            <div className="text-xs font-semibold text-slate-400 uppercase tracking-wide">Total devido</div>
+            <div className={`mt-2 text-2xl font-bold ${totalOwed > 0 ? 'text-amber-700' : 'text-slate-900'}`}>{BRL(totalOwed)}</div>
+          </div>
         </div>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         {lenders.map((l) => {
           const t = byLender.get(l)!;
           const bal = t.balance;
@@ -192,7 +208,7 @@ export default function Loans() {
         </select>
         <p className="text-xs text-slate-500">
           {selic.loading && !selic.lastDate ? 'Consultando a SELIC no Banco Central...' : selic.yearly != null && selic.lastDate && (
-            <>SELIC {selic.yearly.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}% ao ano (Banco Central, {formatDate(selic.lastDate)}). Juros compostos por dia útil desde {formatDate(INTEREST_START)}, somados ao saldo até a quitação.</>
+            <>SELIC {selic.yearly.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}% ao ano (Banco Central, {formatDate(selic.lastDate)}). Juros compostos por dia útil desde {formatDate(INTEREST_START)}, somados a cada empréstimo até a quitação. Devolução abate primeiro o mais antigo.</>
           )}
         </p>
       </div>
@@ -212,24 +228,14 @@ export default function Loans() {
                   <th className="th">Tipo</th>
                   <th className="th">Descrição</th>
                   <th className="th text-right">Valor</th>
-                  <th className="th text-right">Saldo do sócio</th>
+                  <th className="th text-right">Juros SELIC</th>
+                  <th className="th text-right">Total com juros</th>
                   <th className="th text-right">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {visible.map(({ lender, row }) => {
-                  if (row.type === 'interest') return (
-                    <tr key={`${lender}-${row.id}`} className="bg-slate-50/60">
-                      <td className="td text-slate-500 whitespace-nowrap">{formatDate(row.date)}</td>
-                      <td className="td font-medium text-slate-900">{lender}</td>
-                      <td className="td"><Badge tone="violet"><Percent size={12} /> Juros</Badge></td>
-                      <td className="td text-slate-600">SELIC desde {formatDate(row.from)} · {row.days} {row.days === 1 ? 'dia útil' : 'dias úteis'}</td>
-                      <td className="td text-right font-semibold whitespace-nowrap text-violet-700">+ {BRL(row.amount)}</td>
-                      <td className="td text-right text-slate-700 whitespace-nowrap">{BRL(row.balance)}</td>
-                      <td className="td text-right text-xs text-slate-400">automático</td>
-                    </tr>
-                  );
-                  const e = row.entry;
+                {visible.map((e) => {
+                  const loan = loanOf.get(e.id);
                   return (
                   <tr key={e.id} className="hover:bg-slate-50/50 transition cursor-pointer" onClick={() => openEdit(e, true)}>
                     <td className="td text-slate-500 whitespace-nowrap">{formatDate(e.entry_date)}</td>
@@ -243,7 +249,13 @@ export default function Loans() {
                     <td className={`td text-right font-semibold whitespace-nowrap ${e.kind === 'Empréstimo' ? 'text-amber-700' : 'text-emerald-700'}`}>
                       {e.kind === 'Empréstimo' ? '+ ' : '− '}{BRL(e.amount)}
                     </td>
-                    <td className="td text-right text-slate-700 whitespace-nowrap">{BRL(row.balance)}</td>
+                    <td className="td text-right whitespace-nowrap text-violet-700">
+                      {loan ? <>{loan.interest > 0 ? '+ ' : ''}{BRL(loan.interest)}<div className="text-xs text-slate-400">{loan.days} {loan.days === 1 ? 'dia útil' : 'dias úteis'}</div></> : <span className="text-slate-400">—</span>}
+                    </td>
+                    <td className="td text-right whitespace-nowrap">
+                      {!loan ? <span className="text-slate-400">—</span> : loan.balance <= 0 ? <Badge tone="green">Quitado</Badge> : <span className="font-semibold text-slate-900">{BRL(loan.balance)}</span>}
+                      {loan && loan.paid > 0 && <div className="text-xs text-emerald-700">já devolvido {BRL(loan.paid)}</div>}
+                    </td>
                     <td className="td" onClick={(ev) => ev.stopPropagation()}>
                       <div className="flex justify-end gap-1">
                         <button className="icon-btn" title="Editar" onClick={() => openEdit(e)}><Pencil size={15} /></button>
@@ -296,6 +308,17 @@ export default function Loans() {
               <Field label="Descrição" hint={form.kind === 'Empréstimo' ? 'ex.: pagou COMP-0009 (fornecedor X)' : 'ex.: PIX de devolução'}>
                 <input className="input" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
               </Field>
+              {editing && loanOf.has(editing.id) && (() => {
+                const loan = loanOf.get(editing.id)!;
+                return (
+                  <div className="bg-slate-50 rounded-xl p-4 text-sm space-y-1">
+                    <div className="flex justify-between"><span className="text-slate-500">Valor emprestado</span><span className="font-medium text-slate-900">{BRL(editing.amount)}</span></div>
+                    <div className="flex justify-between"><span className="text-slate-500">Juros SELIC até hoje ({loan.days} {loan.days === 1 ? 'dia útil' : 'dias úteis'})</span><span className="font-medium text-violet-700">+ {BRL(loan.interest)}</span></div>
+                    {loan.paid > 0 && <div className="flex justify-between"><span className="text-slate-500">Já devolvido</span><span className="font-medium text-emerald-700">− {BRL(loan.paid)}</span></div>}
+                    <div className="flex justify-between border-t border-slate-200 pt-1"><span className="font-semibold text-slate-600">Total devido</span><span className="font-bold text-slate-900">{BRL(loan.balance)}</span></div>
+                  </div>
+                );
+              })()}
               {!viewing && form.lender.trim() && (
                 <p className={`text-xs ${overReturn ? 'text-amber-700' : 'text-slate-400'}`}>
                   Saldo devido a {form.lender.trim()} em {formatDate(form.entry_date)}, com juros: {BRL(currentBalance)}

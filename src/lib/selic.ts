@@ -8,56 +8,54 @@ export const INTEREST_START = '2026-12-10';
 export type DailyRate = { date: string; rate: number };
 
 export type LedgerEntry = { id: string; entry_date: string; kind: 'Empréstimo' | 'Devolução'; amount: number };
-export type LedgerRow<T> =
-  | { type: 'entry'; entry: T; date: string; balance: number }
-  | { type: 'interest'; id: string; date: string; from: string; days: number; amount: number; balance: number };
+/** Situação de um empréstimo: balance = valor + juros − devoluções abatidas dele. */
+export type LoanState = { interest: number; paid: number; balance: number; days: number };
 
 const cents = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
-const monthEnd = (d: string) => {
-  const [y, m] = d.split('-').map(Number);
-  return `${d.slice(0, 7)}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`;
-};
 
 /**
- * Extrato de UM sócio até a data `asOf`. A taxa do dia D remunera de D até o dia seguinte, então o
- * dia `asOf` ainda não rende. Os juros são lançados no fim de cada mês, antes de cada devolução e em
- * `asOf`; lançados, passam a compor o saldo (juros sobre juros) até a quitação.
- * `entries` deve vir em ordem de data.
+ * Juros e saldo de cada empréstimo de UM sócio até a data `asOf`. Cada empréstimo rende sozinho, com
+ * juros sobre juros; a taxa do dia D remunera de D até o dia seguinte, então o dia `asOf` ainda não rende.
+ * Devolução abate do empréstimo mais antigo em aberto (valor e juros); se sobrar, passa para o próximo.
+ * `entries` deve vir em ordem de data. `balance` negativo = a empresa devolveu a mais.
  */
-export function buildLedger<T extends LedgerEntry>(entries: T[], rates: DailyRate[], asOf: string) {
-  const rows: LedgerRow<T>[] = [];
-  let balance = 0, accrued = 0, days = 0, from = '', interest = 0, k = 0;
-  const post = (date: string) => {
-    const amount = cents(accrued);
-    if (amount > 0) {
-      balance = cents(balance + amount);
-      interest = cents(interest + amount);
-      rows.push({ type: 'interest', id: `juros-${date}-${rows.length}`, date, from, days, amount, balance });
-    }
-    accrued = 0; days = 0; from = '';
-  };
-  // Rende os dias úteis anteriores a `limit`, lançando os juros na virada de cada mês.
+export function computeLoans(entries: LedgerEntry[], rates: DailyRate[], asOf: string) {
+  const loans: { id: string; amount: number; paid: number; balance: number; days: number }[] = [];
+  let credit = 0, k = 0;
   const accrueUntil = (limit: string) => {
     for (; k < rates.length && rates[k].date < limit; k++) {
       const { date, rate } = rates[k];
       if (date < INTEREST_START || date >= asOf) continue;
-      if (from && date.slice(0, 7) !== from.slice(0, 7)) post(monthEnd(from));
-      if (balance <= 0) continue;
-      if (!from) from = date;
-      accrued += (balance + accrued) * rate;
-      days += 1;
+      for (const x of loans) if (x.balance > 0) { x.balance += x.balance * rate; x.days += 1; }
     }
-    if (from && limit.slice(0, 7) > from.slice(0, 7)) post(monthEnd(from));
+  };
+  const payFrom = () => {
+    for (const x of loans) {
+      if (credit <= 0) break;
+      x.balance = cents(x.balance);
+      const part = Math.min(credit, x.balance);
+      if (part <= 0) continue;
+      x.balance = cents(x.balance - part);
+      x.paid = cents(x.paid + part);
+      credit = cents(credit - part);
+    }
   };
   for (const e of entries) {
     accrueUntil(e.entry_date);
-    if (e.kind === 'Devolução') post(e.entry_date);
-    balance = cents(balance + (e.kind === 'Empréstimo' ? e.amount : -e.amount));
-    rows.push({ type: 'entry', entry: e, date: e.entry_date, balance });
+    if (e.kind === 'Empréstimo') loans.push({ id: e.id, amount: e.amount, paid: 0, balance: e.amount, days: 0 });
+    else credit = cents(credit + e.amount);
+    payFrom();
   }
   accrueUntil(asOf);
-  post(asOf);
-  return { rows, balance, interest };
+  const byId = new Map<string, LoanState>();
+  let balance = -credit, interest = 0;
+  for (const x of loans) {
+    const b = cents(x.balance);
+    const i = cents(b + x.paid - x.amount);
+    byId.set(x.id, { interest: i, paid: x.paid, balance: b, days: x.days });
+    balance += b; interest += i;
+  }
+  return { byId, balance: cents(balance), interest: cents(interest) };
 }
 
 const CACHE_KEY = 'selic:diaria';
