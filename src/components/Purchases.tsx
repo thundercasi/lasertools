@@ -3,6 +3,7 @@ import { Plus, Pencil, Trash2, ShoppingCart, Search, Plane, CheckCircle2, X as X
 import { supabase, type Purchase, type Supplier, type Part, type PurchaseItem, type PurchaseService, money, BRL, formatDate } from '../lib/supabase';
 import { useUsdRate } from '../lib/useUsdRate';
 import { useSessionState } from '../lib/useSessionState';
+import PurchaseTax from './PurchaseTax';
 import { Modal, Field, Badge, EmptyState, PageHeader, ConfirmDelete, ConfirmFinancialSync, statusTone, ViewEditFooter } from './ui';
 
 type ItemRow = { part_id: string; condition: string; quantity: number; unit_cost: number; serial_number: string };
@@ -33,8 +34,11 @@ const emptyForm = {
   payment_method: 'PIX' as PaymentMethod, first_installment_date: '',
   installment_count: 1, installment_interval_days: 30,
   related_sale_id: '',
-  freight: 0, other_expenses: 0, import_tax: 0,
+  freight: 0, other_expenses: 0, import_tax: 0, import_tax_due_date: '',
 };
+
+// Importação cuja cobrança da taxa ainda não chegou.
+const taxPending = (p: Purchase) => p.is_import && p.import_tax_status === 'pending' && !(Number(p.import_tax) > 0);
 
 export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { openId?: string; onOpenConsumed?: () => void; onRecordClosed?: () => void } = {}) {
   const usd = useUsdRate();
@@ -45,7 +49,7 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
-  const [payFilter, setPayFilter] = useState(''); // 'aberto' = Pendente + Parcial
+  const [payFilter, setPayFilter] = useState(''); // 'aberto' = Pendente + Parcial; 'taxa' = taxa de importação pendente
   const [tab, setTab] = useState<'pecas' | 'servicos'>('pecas');
   const [editing, setEditing] = useState<Purchase | null>(null);
   const [form, setForm] = useSessionState('purchase:form', emptyForm);
@@ -64,12 +68,12 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
   const [confirmSync, setConfirmSync] = useState(false);
   const [paidCount, setPaidCount] = useState(0);
 
-  const countPaidInstallments = async (purchaseId: string) => {
+  const countPaidInstallments = async (purchaseId: string, types: string[] = ['purchase']) => {
     try {
       const { count, error: e } = await supabase
         .from('installments')
         .select('id', { count: 'exact', head: true })
-        .eq('reference_type', 'purchase')
+        .in('reference_type', types)
         .eq('reference_id', purchaseId)
         .eq('paid', true);
       if (e) { console.error('countPaidInstallments falhou:', e); return 0; }
@@ -217,7 +221,8 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
     return items.filter((p) => {
       if (statusFilter && p.status !== statusFilter) return false;
       const pay = p.payment_status ?? 'Pendente';
-      if (payFilter && (payFilter === 'aberto' ? pay === 'Concluída' : pay !== payFilter)) return false;
+      if (payFilter === 'taxa') { if (!taxPending(p)) return false; }
+      else if (payFilter && (payFilter === 'aberto' ? pay === 'Concluída' : pay !== payFilter)) return false;
       return !q ||
         p.code.toLowerCase().includes(q) ||
         (p.supplier?.name ?? '').toLowerCase().includes(q) ||
@@ -285,6 +290,7 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
       freight: Number(p.freight) || 0,
       other_expenses: Number(p.other_expenses) || 0,
       import_tax: Number(p.import_tax) || 0,
+      import_tax_due_date: p.import_tax_due_date ?? '',
     });
     const { data: pi } = await supabase.from('purchase_items').select('*').eq('purchase_id', p.id);
     if (p.currency === 'USD' && p.iof_percent == null && Number(p.iof) > 0) {
@@ -337,6 +343,9 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
   const otherExpenses = Number(form.other_expenses) || 0;
   // A taxa de importação é sempre informada direto em R$.
   const importTax = !form.is_import ? 0 : (Number(form.import_tax) || 0);
+
+  // Compra antiga com a taxa somada na parcela do fornecedor: continua como era.
+  const legacyTax = !!editing && !editing.import_tax_separate && Number(editing.import_tax) > 0;
 
   const itemsTotal = computedTotal; // in form.currency
   const foreignExtras = freight + otherExpenses; // in form.currency
@@ -414,6 +423,9 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
         freight: freight,
         other_expenses: otherExpenses,
         import_tax: importTax,
+        import_tax_separate: !legacyTax,
+        import_tax_due_date: !legacyTax && importTax > 0 ? form.import_tax_due_date || null : null,
+        import_tax_status: !form.is_import || importTax > 0 ? null : editing?.is_import ? editing.import_tax_status : 'pending',
         payment_method: form.payment_method,
         installment_count: Number(form.installment_count) || 1,
         installment_interval_days: Number(form.installment_interval_days) || 30,
@@ -554,6 +566,18 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
     }
   };
 
+  // A taxa é gravada na hora: recarrega a compra aberta e os custos das peças.
+  const refreshAfterTax = async () => {
+    if (!editing) return;
+    const { data } = await supabase.from('purchases').select('*, supplier(*)').eq('id', editing.id).single();
+    if (data) {
+      const p = data as Purchase;
+      setEditing(p);
+      setForm((f) => ({ ...f, import_tax: Number(p.import_tax) || 0, import_tax_due_date: p.import_tax_due_date ?? '' }));
+    }
+    await load();
+  };
+
   const remove = async () => {
     if (!deleteId) return;
     // Os registros de anexo somem em cascata; os arquivos do storage, apagamos aqui.
@@ -604,6 +628,7 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
           <option value="">Pagamento: todos os status</option>
           <option value="aberto">Pagamento: Em aberto (pendente + parcial)</option>
           {PAYMENT_STATUS.map((s) => <option key={s} value={s}>Pagamento: {s}</option>)}
+          <option value="taxa">Taxa de importação pendente</option>
         </select>
         {(statusFilter || payFilter) && (
           <button type="button" className="btn-ghost text-xs px-2 py-1 shrink-0" onClick={() => { setStatusFilter(''); setPayFilter(''); }}><XIcon size={14} /> Limpar</button>
@@ -646,6 +671,7 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
                           {p.is_import && <Plane size={14} className="text-sky-500" />}
                           <span className="font-medium text-slate-900">{p.supplier?.name ?? '—'}</span>
                         </div>
+                        {taxPending(p) && <div className="text-xs text-amber-600 mt-0.5">taxa de importação pendente</div>}
                         {(p.purchase_services ?? []).map((x, i) => (
                           <div key={i} className="text-xs text-slate-500 mt-0.5">
                             {x.description} · {x.sale ? `venda ${x.sale.code}` : <span className="text-amber-600">sem venda vinculada</span>}
@@ -661,6 +687,7 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
                       </td>
                       <td className="td text-right whitespace-nowrap">
                         <div className="font-semibold text-slate-900">{BRL(Number(p.total_amount))}</div>
+                        {p.is_import && Number(p.import_tax) > 0 && <div className="text-xs text-slate-500">inclui taxa {BRL(Number(p.import_tax))}</div>}
                         {p.currency === 'USD' && p.total_usd != null && (
                           <div className="text-xs text-slate-500" title={p.rate_confirmed ? `câmbio ${Number(p.exchange_rate).toFixed(4)}` : 'câmbio estimado'}>
                             {money(Number(p.total_usd), 'USD')}{!p.rate_confirmed && ' · estimado'}
@@ -670,7 +697,7 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
                       <td className="td">
                         <div className="flex justify-end gap-1" onClick={(e) => e.stopPropagation()}>
                           <button className="icon-btn" onClick={() => openEdit(p)}><Pencil size={15} /></button>
-                          <button className="icon-btn hover:text-red-600" onClick={async () => { setPaidCount(await countPaidInstallments(p.id)); setDeleteId(p.id); }}><Trash2 size={15} /></button>
+                          <button className="icon-btn hover:text-red-600" onClick={async () => { setPaidCount(await countPaidInstallments(p.id, ['purchase', 'purchase_tax'])); setDeleteId(p.id); }}><Trash2 size={15} /></button>
                         </div>
                       </td>
                     </tr>
@@ -773,14 +800,30 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
                         <option value="USD">USD (US$)</option>
                       </select>
                     </Field>
-                    <Field label="Taxa de importação (valor fixo, R$)" hint="compõe o custo total">
-                      <input
-                        type="number" step="0.01"
-                        className={inputCls}
-                        value={form.import_tax}
-                        onChange={(e) => setForm({ ...form, import_tax: Number(e.target.value) })}
-                      />
-                    </Field>
+                    {legacyTax ? (
+                      <Field label="Taxa de importação (R$)" hint="compra antiga: a taxa está dentro da parcela do fornecedor">
+                        <input
+                          type="number" step="0.01"
+                          className={inputCls}
+                          value={form.import_tax}
+                          onChange={(e) => setForm({ ...form, import_tax: Number(e.target.value) })}
+                        />
+                      </Field>
+                    ) : !editing ? (
+                      <Field label="Taxa de importação (R$)" hint="ainda não chegou? deixe vazio e lance depois, dentro da compra">
+                        <input
+                          type="number" step="0.01" min={0}
+                          className={inputCls}
+                          value={form.import_tax === 0 ? '' : form.import_tax}
+                          onChange={(e) => setForm({ ...form, import_tax: Number(e.target.value) })}
+                        />
+                      </Field>
+                    ) : null}
+                    {!editing && importTax > 0 && (
+                      <Field label="Vencimento da taxa" hint="conta separada no Contas a Pagar; vazio = hoje">
+                        <input type="date" className={inputCls} value={form.import_tax_due_date} onChange={(e) => setForm({ ...form, import_tax_due_date: e.target.value })} />
+                      </Field>
+                    )}
                   </div>
 
                   {isUSD && (
@@ -1128,6 +1171,8 @@ export default function Purchases({ openId, onOpenConsumed, onRecordClosed }: { 
 
             <Field label="Observações"><textarea className={inputCls} rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
             </fieldset>
+
+            {editing?.is_import && !legacyTax && <PurchaseTax purchase={editing} blocked={!viewing} onSaved={refreshAfterTax} />}
 
             {viewing ? (
               <ViewEditFooter viewing saving={saving} onEdit={() => setViewing(false)} onClose={closeForm} onSave={() => {}} />

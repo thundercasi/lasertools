@@ -6,6 +6,9 @@ import { Modal, Field, Badge, EmptyState, PageHeader } from './ui';
 // Comissão de quem indicou a venda (terceiro).
 const isReferral = (i: Installment) => i.reference_type === 'sale_referral';
 
+// Taxa de importação: conta separada da parcela do fornecedor.
+const isTax = (i: Installment) => i.reference_type === 'purchase_tax';
+
 export default function Payables({ onOpenPurchase, onOpenSale }: { onOpenPurchase?: (purchaseId: string) => void; onOpenSale?: (saleId: string) => void } = {}) {
   const [items, setItems] = useState<Installment[]>([]);
   const [loading, setLoading] = useState(true);
@@ -21,11 +24,11 @@ export default function Payables({ onOpenPurchase, onOpenSale }: { onOpenPurchas
     setLoading(true);
     let res = await supabase
       .from('installments')
-      .select('*, supplier:supplier_id(*), purchase:purchase_id(*), maintenance:maintenance_id(*, part:part_id(*)), service_order:service_order_id(id, code), sale:sale_id(id, code, total_amount, referral_commission, referrer:referrer_id(name))')
-      .in('reference_type', ['purchase', 'maintenance', 'service_order', 'sale_referral'])
+      .select('*, supplier:supplier_id(*), purchase:purchase_id(*, supplier:supplier_id(name)), maintenance:maintenance_id(*, part:part_id(*)), service_order:service_order_id(id, code), sale:sale_id(id, code, total_amount, referral_commission, referrer:referrer_id(name))')
+      .in('reference_type', ['purchase', 'maintenance', 'service_order', 'sale_referral', 'purchase_tax'])
       .order('due_date', { ascending: true });
     if (res.error && /relationship.*schema cache/i.test(res.error.message)) {
-      res = await supabase.from('installments').select('*').in('reference_type', ['purchase', 'maintenance', 'service_order', 'sale_referral']).order('due_date', { ascending: true });
+      res = await supabase.from('installments').select('*').in('reference_type', ['purchase', 'maintenance', 'service_order', 'sale_referral', 'purchase_tax']).order('due_date', { ascending: true });
     }
     setItems((res.data as Installment[]) ?? []);
     setLoading(false);
@@ -49,6 +52,7 @@ export default function Payables({ onOpenPurchase, onOpenSale }: { onOpenPurchas
       list = list.filter((i) =>
         (i.supplier?.name ?? '').toLowerCase().includes(q) ||
         (i.purchase?.code ?? '').toLowerCase().includes(q) ||
+        (isTax(i) && `taxa de importação importacao ${i.purchase?.supplier?.name ?? ''}`.toLowerCase().includes(q)) ||
         (isReferral(i) && `${i.sale?.referrer?.name ?? ''} ${i.sale?.code ?? ''} comissão indicação`.toLowerCase().includes(q)) ||
         (i.service_order?.code ?? '').toLowerCase().includes(q) ||
         (i.maintenance?.part?.name ?? '').toLowerCase().includes(q) ||
@@ -117,7 +121,7 @@ export default function Payables({ onOpenPurchase, onOpenSale }: { onOpenPurchas
 
   return (
     <div>
-      <PageHeader title="Contas a Pagar" subtitle="Parcelas de compras, serviços e comissões de indicação." />
+      <PageHeader title="Contas a Pagar" subtitle="Parcelas de compras, serviços, taxas de importação e comissões de indicação." />
 
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 mb-6">
         <div className="card p-5">
@@ -204,6 +208,11 @@ export default function Payables({ onOpenPurchase, onOpenSale }: { onOpenPurchas
                             </div>
                             {i.maintenance?.provider && <div className="text-xs font-normal text-slate-400">{i.maintenance.provider}</div>}
                           </>
+                        ) : isTax(i) ? (
+                          <>
+                            <div>Taxa de importação</div>
+                            {i.purchase?.supplier?.name && <div className="text-xs font-normal text-slate-400">compra de {i.purchase.supplier.name}</div>}
+                          </>
                         ) : isReferral(i) ? (
                           i.sale?.referrer?.name ?? '—'
                         ) : (
@@ -250,7 +259,7 @@ export default function Payables({ onOpenPurchase, onOpenSale }: { onOpenPurchas
                       </td>
                       <td className="td text-slate-600 whitespace-nowrap">
                         #{i.installment_number}
-                        {i.purchase?.installment_count ? <span className="text-xs text-slate-400"> de {i.purchase.installment_count}</span> : null}
+                        {i.purchase?.installment_count && !isTax(i) ? <span className="text-xs text-slate-400"> de {i.purchase.installment_count}</span> : null}
                       </td>
                       <td className="td">
                         {i.paid ? <Badge tone="green">Pago</Badge> : Number(i.paid_amount || 0) > 0 ? <Badge tone="blue">Parcial</Badge> : overdue ? <Badge tone="red">Atrasado</Badge> : dueToday ? <Badge tone="amber">Vence hoje</Badge> : <Badge tone="blue">Pendente</Badge>}
@@ -316,7 +325,7 @@ export default function Payables({ onOpenPurchase, onOpenSale }: { onOpenPurchas
           <div className="space-y-4">
             <div className="bg-slate-50 rounded-xl p-4 text-sm">
               <div className="flex justify-between">
-                <span className="text-slate-500">{baixa.reference_type === 'maintenance' ? 'Manutenção' : isReferral(baixa) ? 'Indicação' : 'Fornecedor'}</span>
+                <span className="text-slate-500">{baixa.reference_type === 'maintenance' ? 'Manutenção' : isTax(baixa) ? 'Conta' : isReferral(baixa) ? 'Indicação' : 'Fornecedor'}</span>
                 <span className="font-medium text-slate-900 inline-flex items-center gap-1.5">
                   {baixa.reference_type === 'maintenance'
                     ? <>
@@ -324,7 +333,7 @@ export default function Payables({ onOpenPurchase, onOpenSale }: { onOpenPurchas
                         {baixa.maintenance?.part?.brand && <span className="text-slate-400 font-normal">— {baixa.maintenance.part.brand}</span>}
                         {baixa.maintenance?.provider && <span className="text-slate-400 font-normal">· {baixa.maintenance.provider}</span>}
                       </>
-                    : isReferral(baixa) ? `${baixa.sale?.referrer?.name ?? '—'} · ${baixa.sale?.code ?? ''}` : (baixa.supplier?.name ?? '—')}
+                    : isTax(baixa) ? `Taxa de importação · ${baixa.purchase?.code ?? ''}` : isReferral(baixa) ? `${baixa.sale?.referrer?.name ?? '—'} · ${baixa.sale?.code ?? ''}` : (baixa.supplier?.name ?? '—')}
                 </span>
               </div>
               <div className="flex justify-between mt-1">

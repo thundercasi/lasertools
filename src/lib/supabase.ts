@@ -155,6 +155,11 @@ export type Purchase = {
   freight: number;
   other_expenses: number;
   import_tax: number;
+  /** true = a taxa tem parcela própria; false com taxa > 0 = compra antiga, taxa dentro da parcela do fornecedor. */
+  import_tax_separate: boolean;
+  import_tax_due_date: string | null;
+  /** 'pending' = cobrança ainda não chegou; 'none' = não houve taxa; null = lançada ou não se aplica. */
+  import_tax_status: 'pending' | 'none' | null;
   payment_method: string;
   payment_status: string;
   installment_count: number;
@@ -322,7 +327,8 @@ export type Installment = {
   id: string;
   reference_id: string;
   /** 'sale_reimbursement' = reembolso cobrado do cliente à parte da venda (sem NF).
-   *  'sale_referral' = comissão de quem indicou a venda (a pagar; gerada pelo banco). */
+   *  'sale_referral' = comissão de quem indicou a venda (a pagar; gerada pelo banco).
+   *  'purchase_tax' = taxa de importação de uma compra (a pagar; gerada pelo banco). */
   reference_type: string;
   description?: string | null;
   sale_id: string | null;
