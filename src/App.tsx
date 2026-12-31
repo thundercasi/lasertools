@@ -29,13 +29,13 @@ import PortalAdmin from './components/PortalAdmin';
 import Portfolio from './components/Portfolio';
 import Loans from './components/Loans';
 import ServiceOrders from './components/ServiceOrders';
-import Sellers from './components/Sellers';
+import Sellers, { Commissions } from './components/Sellers';
 import Reimbursements from './components/Reimbursements';
 
 type ViewId =
   | 'dashboard' | 'parts' | 'suppliers' | 'orders' | 'purchases' | 'purchase_suggestions'
   | 'sales' | 'customers' | 'financial' | 'payables' | 'maintenance'
-  | 'competition' | 'settings' | 'users' | 'part_history' | 'portal_admin' | 'portfolio' | 'loans' | 'service_orders' | 'sellers' | 'reimbursements';
+  | 'competition' | 'settings' | 'users' | 'part_history' | 'portal_admin' | 'portfolio' | 'loans' | 'service_orders' | 'sellers' | 'commissions' | 'reimbursements';
 
 // undefined roles = every role can see it (besides 'sem_papel', which never
 // sees anything — gated separately, before the menu even renders).
@@ -83,6 +83,7 @@ const navGroups: NavGroup[] = [
       { id: 'financial', label: 'Contas a Receber', icon: Wallet, roles: ['admin', 'financeiro'] },
       { id: 'payables', label: 'Contas a Pagar', icon: Wallet, roles: ['admin', 'financeiro'] },
       { id: 'loans', label: 'Empréstimos de Sócios', icon: HandCoins, roles: ['admin', 'financeiro'] },
+      { id: 'commissions', label: 'Comissões', icon: BadgeCheck, roles: ['admin', 'financeiro'] },
       { id: 'reimbursements', label: 'Reembolsos', icon: Coins, roles: ['admin', 'financeiro', 'vendedor'] },
     ],
   },
@@ -188,6 +189,7 @@ export default function App() {
       case 'loans': return <Loans />;
       case 'service_orders': return <ServiceOrders />;
       case 'sellers': return <Sellers />;
+      case 'commissions': return <Commissions />;
       case 'reimbursements': return <Reimbursements />;
     }
   };

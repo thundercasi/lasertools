@@ -64,6 +64,24 @@ export default function Sellers() {
   );
 }
 
+// Tela Comissões (menu Financeiro): o mesmo cálculo da aba "Vendas do mês".
+export function Commissions() {
+  const [sellers, setSellers] = useState<Seller[]>([]);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    supabase.from('sellers').select('*').order('name').then(({ data, error: e }) => {
+      if (e) setError(e.message); else setSellers(data as Seller[]);
+    });
+  }, []);
+  return (
+    <div>
+      <PageHeader title="Comissões" subtitle="Comissão de cada vendedor no mês: % sobre o total da venda, sem reembolsos nem taxa de entrega" />
+      {error && <div className="text-sm text-red-600 bg-red-50 rounded-lg p-3 mb-4">{error}</div>}
+      <MonthReport sellers={sellers} />
+    </div>
+  );
+}
+
 function MonthReport({ sellers }: { sellers: Seller[] }) {
   const [month, setMonth] = useSessionState('sellers:month', thisMonth());
   const [sellerFilter, setSellerFilter] = useSessionState('sellers:filter', '');
@@ -142,7 +160,7 @@ function MonthReport({ sellers }: { sellers: Seller[] }) {
         </button>
       </div>
 
-      <h2 className="hidden print:block text-lg font-bold mb-3">Vendas por vendedor — {monthLabel(month)}</h2>
+      <h2 className="hidden print:block text-lg font-bold mb-3">Vendas e comissões por vendedor — {monthLabel(month)}</h2>
 
       <div className="grid sm:grid-cols-3 gap-3 mb-4">
         <div className="card p-4"><div className="text-xs text-slate-500">Vendas no mês</div><div className="text-xl font-bold text-slate-900">{grand.count}</div></div>
