@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Plus, Pencil, Trash2, HandCoins, ArrowDownLeft, ArrowUpRight } from 'lucide-react';
 import { supabase, BRL, formatDate } from '../lib/supabase';
-import { computeLoans, useSelic, INTEREST_START, type LoanState } from '../lib/selic';
+import { computeLoans, monthSelic, daysInMonth, useSelic, INTEREST_START, type LoanState } from '../lib/selic';
 import { Modal, Field, Badge, EmptyState, PageHeader, ConfirmDelete, ViewEditFooter } from './ui';
 
 // Empréstimos de sócios (juros pela SELIC desde 10/12/2026, ver lib/selic) — conta corrente da empresa com cada sócio.
@@ -69,6 +69,10 @@ export default function Loans() {
     }
     return { byLender, loanOf };
   }, [entries, lenders, selic.rates]);
+
+  // SELIC do mês corrente, para mostrar a conta na tela.
+  const month = monthSelic(selic.rates, today());
+  const pct = (v: number) => `${(v * 100).toLocaleString('pt-BR', { minimumFractionDigits: 4, maximumFractionDigits: 4 })}%`;
 
   const balanceOf = (lender: string) => byLender.get(lender)?.balance ?? 0;
   const sumOf = (k: 'lent' | 'returned' | 'interest') => lenders.reduce((s, l) => s + (byLender.get(l)?.[k] ?? 0), 0);
@@ -208,7 +212,7 @@ export default function Loans() {
         </select>
         <p className="text-xs text-slate-500">
           {selic.loading && !selic.lastDate ? 'Consultando a SELIC no Banco Central...' : selic.yearly != null && selic.lastDate && (
-            <>SELIC {selic.yearly.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}% ao ano (Banco Central, {formatDate(selic.lastDate)}). Juros compostos por dia útil desde {formatDate(INTEREST_START)}, somados a cada empréstimo até a quitação. Devolução abate primeiro o mais antigo.</>
+            <>SELIC {selic.yearly.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}% ao ano. Neste mês: {pct(month.rate)}{month.forecast && ' (previsão até o mês fechar)'} ÷ {daysInMonth(today())} dias = {pct(month.rate / daysInMonth(today()))} por dia corrido. Juros desde {formatDate(INTEREST_START)}, somados ao saldo de cada empréstimo na virada do mês. Devolução abate primeiro o mais antigo.</>
           )}
         </p>
       </div>
@@ -250,7 +254,7 @@ export default function Loans() {
                       {e.kind === 'Empréstimo' ? '+ ' : '− '}{BRL(e.amount)}
                     </td>
                     <td className="td text-right whitespace-nowrap text-violet-700">
-                      {loan ? <>{loan.interest > 0 ? '+ ' : ''}{BRL(loan.interest)}<div className="text-xs text-slate-400">{loan.days} {loan.days === 1 ? 'dia útil' : 'dias úteis'}</div></> : <span className="text-slate-400">—</span>}
+                      {loan ? <>{loan.interest > 0 ? '+ ' : ''}{BRL(loan.interest)}<div className="text-xs text-slate-400">{loan.days} {loan.days === 1 ? 'dia' : 'dias'}</div></> : <span className="text-slate-400">—</span>}
                     </td>
                     <td className="td text-right whitespace-nowrap">
                       {!loan ? <span className="text-slate-400">—</span> : loan.balance <= 0 ? <Badge tone="green">Quitado</Badge> : <span className="font-semibold text-slate-900">{BRL(loan.balance)}</span>}
@@ -313,7 +317,7 @@ export default function Loans() {
                 return (
                   <div className="bg-slate-50 rounded-xl p-4 text-sm space-y-1">
                     <div className="flex justify-between"><span className="text-slate-500">Valor emprestado</span><span className="font-medium text-slate-900">{BRL(editing.amount)}</span></div>
-                    <div className="flex justify-between"><span className="text-slate-500">Juros SELIC até hoje ({loan.days} {loan.days === 1 ? 'dia útil' : 'dias úteis'})</span><span className="font-medium text-violet-700">+ {BRL(loan.interest)}</span></div>
+                    <div className="flex justify-between"><span className="text-slate-500">Juros SELIC até hoje ({loan.days} {loan.days === 1 ? 'dia' : 'dias'})</span><span className="font-medium text-violet-700">+ {BRL(loan.interest)}</span></div>
                     {loan.paid > 0 && <div className="flex justify-between"><span className="text-slate-500">Já devolvido</span><span className="font-medium text-emerald-700">− {BRL(loan.paid)}</span></div>}
                     <div className="flex justify-between border-t border-slate-200 pt-1"><span className="font-semibold text-slate-600">Total devido</span><span className="font-bold text-slate-900">{BRL(loan.balance)}</span></div>
                   </div>
